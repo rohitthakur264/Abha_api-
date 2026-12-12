@@ -1779,6 +1779,82 @@ def test_16_concurrent_barrier_rekey_race_20x():
     print("[PASS] Test 16: 20x barrier race + 1213 deadlock retry (3 attempts, error only on final failure) passed.")
 
 
+def test_17_sweep_min_age_and_max_attempts():
+    """
+    Periodic sweep hardening:
+      - Respects minimum row age (ABDM_HIU_SWEEP_MIN_AGE_SECONDS=60 default) so fresh callbacks are untouched.
+      - Tracks SweepAttempts up to configurable max (ABDM_HIU_SWEEP_MAX_ATTEMPTS=5 default).
+      - Once attempts reach max, marks the row FAILED (SWEEP_EXHAUSTED / SWEEP_MAX_ATTEMPTS_EXCEEDED) and stops retrying.
+    """
+    from datetime import datetime, timedelta, timezone
+
+    _reset_db()
+    _seed_patient("115", "Deepak Verma", "deepak@sbx")
+    assert config.ABDM_HIU_SWEEP_MIN_AGE_SECONDS == 60
+    assert config.ABDM_HIU_SWEEP_MAX_ATTEMPTS == 5
+
+    # 1. Fresh row (< 60s old) must NOT be picked up by periodic sweep
+    store.save_consent_request(
+        "cr-sweep-fresh", "115", "deepak@sbx", config.HIP_ID,
+        {"code": "CAREMGT", "text": "Care Management"}, ["OPConsultation"],
+        "2026-01-01T00:00:00Z", "2026-12-31T00:00:00Z",
+    )
+    store.update_consent_status("cr-sweep-fresh", "GRANTED", ["art-sweep-fresh"])
+
+    # 2. Aged row (> 60s old) IS picked up, increments attempts up to max=2, then marks FAILED on attempt 3
+    store.save_consent_request(
+        "cr-sweep-aged", "115", "deepak@sbx", config.HIP_ID,
+        {"code": "CAREMGT", "text": "Care Management"}, ["OPConsultation"],
+        "2026-01-01T00:00:00Z", "2026-12-31T00:00:00Z",
+    )
+    store.update_consent_status("cr-sweep-aged", "GRANTED", ["art-sweep-aged"])
+    aged_ts = (datetime.now(timezone.utc) - timedelta(seconds=180)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    with store.get_db_connection() as conn:
+        conn.execute(
+            "UPDATE abha_consent_requests SET StatusUpdatedAt = %s, UpdatedDate = %s WHERE ConsentRequestId = %s",
+            (aged_ts, aged_ts, "cr-sweep-aged"),
+        )
+        conn.commit()
+
+    async def _exercise_sweeps():
+        with patch.object(abdm_flows, "run_hiu_auto_flow", AsyncMock(return_value={"success": False})) as mock_auto:
+            s1 = await abdm_flows.resume_stale_hiu_flows(min_age_sec=60, max_attempts=2, track_attempts=True)
+            if abdm_flows._background_tasks:
+                await asyncio.gather(*list(abdm_flows._background_tasks))
+            assert "cr-sweep-fresh" not in s1["resumed"] and "cr-sweep-fresh" not in s1["exhausted"], s1
+            assert s1["resumed"] == ["cr-sweep-aged"], s1
+            assert mock_auto.call_count == 1
+
+            s2 = await abdm_flows.resume_stale_hiu_flows(min_age_sec=60, max_attempts=2, track_attempts=True)
+            if abdm_flows._background_tasks:
+                await asyncio.gather(*list(abdm_flows._background_tasks))
+            assert s2["resumed"] == ["cr-sweep-aged"], s2
+            assert mock_auto.call_count == 2
+
+            # Attempt 3 exceeds max_attempts=2 -> marked FAILED, NOT resumed
+            s3 = await abdm_flows.resume_stale_hiu_flows(min_age_sec=60, max_attempts=2, track_attempts=True)
+            assert s3["resumed"] == [], s3
+            assert s3["exhausted"] == ["cr-sweep-aged"], s3
+            assert mock_auto.call_count == 2
+
+            # Attempt 4 sees Status='FAILED' so list_stale_hiu_consent_requests skips it completely
+            s4 = await abdm_flows.resume_stale_hiu_flows(min_age_sec=60, max_attempts=2, track_attempts=True)
+            assert s4["checked"] == 0 and s4["resumed"] == [] and s4["exhausted"] == [], s4
+
+    asyncio.run(_exercise_sweeps())
+
+    with store.get_db_connection() as conn:
+        cur = conn.cursor()
+        cur.execute("SELECT Status, FlowStep, FlowStatus, ErrorCode, ErrorMessage, SweepAttempts FROM abha_consent_requests WHERE ConsentRequestId = %s", ("cr-sweep-aged",))
+        r_aged = cur.fetchone()
+    assert r_aged["Status"] == "FAILED", r_aged
+    assert r_aged["FlowStep"] == "FAILED:SWEEP_EXHAUSTED", r_aged
+    assert r_aged["ErrorCode"] == "SWEEP_MAX_ATTEMPTS_EXCEEDED", r_aged
+    assert "exceeding maximum 2" in (r_aged["ErrorMessage"] or ""), r_aged
+    assert int(r_aged["SweepAttempts"] or 0) == 2, r_aged
+    print("[PASS] Test 17: Sweep minimum age (60s), attempt counter, and max-attempt FAILED termination passed.")
+
+
 if __name__ == "__main__":
     test_13_fhir_readable_formatter_and_view_modal()
     try:
@@ -1797,6 +1873,7 @@ if __name__ == "__main__":
         test_14_role_isolation_no_cross_role_fallback()
         test_15_rekey_collision_merge_and_periodic_sweep()
         test_16_concurrent_barrier_rekey_race_20x()
+        test_17_sweep_min_age_and_max_attempts()
         print("\nALL_MYSQL_FLOW_LIFECYCLE_TESTS_PASSED")
     finally:
         _drop_test_db()

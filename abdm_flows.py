@@ -28,6 +28,7 @@ from store import (
     list_stale_hiu_consent_requests,
     now_iso,
     record_hiu_data_received_on_consent,
+    record_hiu_sweep_attempt,
     refresh_consent_flow_lock,
     release_consent_flow_lock,
     save_consent_error,
@@ -68,28 +69,60 @@ def spawn_background_task(coro: Awaitable[Any], label: str = "") -> asyncio.Task
     return task
 
 
-async def resume_stale_hiu_flows() -> dict[str, Any]:
-    """Sweep: recover any HIU/BOTH consent requests interrupted mid-chain without active worker lock."""
-    stale_ids = list_stale_hiu_consent_requests(stale_after_sec=config.ABDM_FLOW_LOCK_TTL_SECONDS)
+async def resume_stale_hiu_flows(
+    *,
+    min_age_sec: int = 0,
+    max_attempts: int | None = None,
+    track_attempts: bool = False,
+) -> dict[str, Any]:
+    """
+    Sweep: recover any HIU/BOTH consent requests interrupted mid-chain without active worker lock.
+    Periodic calls pass min_age_sec + track_attempts=True to avoid touching fresh callbacks and to
+    cap endless retries by marking exhausted rows FAILED (SWEEP_MAX_ATTEMPTS_EXCEEDED).
+    """
+    stale_ids = list_stale_hiu_consent_requests(
+        stale_after_sec=config.ABDM_FLOW_LOCK_TTL_SECONDS,
+        min_age_sec=min_age_sec,
+    )
+    eff_max = max(1, int(max_attempts if max_attempts is not None else config.ABDM_HIU_SWEEP_MAX_ATTEMPTS))
     resumed: list[str] = []
+    exhausted: list[str] = []
     for crid in stale_ids:
+        if track_attempts:
+            verdict = record_hiu_sweep_attempt(crid, eff_max)
+            if verdict == "EXHAUSTED":
+                exhausted.append(crid)
+                continue
         spawn_background_task(run_hiu_auto_flow(crid), label=f"resume:{crid}")
         resumed.append(crid)
     if resumed:
         log.info("[HIU-SWEEP] Queued recovery for %d stale HIU consent flow(s): %s", len(resumed), resumed)
-    return {"checked": len(stale_ids), "resumed": resumed}
+    if exhausted:
+        log.warning("[HIU-SWEEP] Marked %d stale HIU consent flow(s) FAILED after max attempts (%d): %s", len(exhausted), eff_max, exhausted)
+    return {"checked": len(stale_ids), "resumed": resumed, "exhausted": exhausted}
 
 
-async def run_periodic_hiu_sweep(interval_sec: int | None = None) -> None:
+async def run_periodic_hiu_sweep(
+    interval_sec: int | None = None,
+    min_age_sec: int | None = None,
+    max_attempts: int | None = None,
+) -> None:
     """
     Run periodic recovery sweeps every interval_sec (default config.ABDM_HIU_SWEEP_INTERVAL_SECONDS).
-    DB-level claim_consent_flow_lock prevents multiple workers from running the same chain concurrently.
+    Enforces minimum row age (default config.ABDM_HIU_SWEEP_MIN_AGE_SECONDS) and max sweep attempts
+    (default config.ABDM_HIU_SWEEP_MAX_ATTEMPTS); DB claim lock prevents concurrent multi-worker execution.
     """
     step_sec = max(10, int(interval_sec or config.ABDM_HIU_SWEEP_INTERVAL_SECONDS))
+    eff_min_age = config.ABDM_HIU_SWEEP_MIN_AGE_SECONDS if min_age_sec is None else max(0, int(min_age_sec))
+    eff_max_attempts = max(1, int(max_attempts if max_attempts is not None else config.ABDM_HIU_SWEEP_MAX_ATTEMPTS))
     try:
         while True:
             try:
-                await resume_stale_hiu_flows()
+                await resume_stale_hiu_flows(
+                    min_age_sec=eff_min_age,
+                    max_attempts=eff_max_attempts,
+                    track_attempts=True,
+                )
             except Exception as exc:
                 log.warning("[HIU-SWEEP] Periodic sweep tick error: %s", exc)
             await asyncio.sleep(step_sec)

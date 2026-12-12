@@ -236,6 +236,7 @@ def _ensure_table_columns(conn) -> None:
         ("abha_consent_requests", "Direction", "VARCHAR(16) DEFAULT 'HIU'"),
         ("abha_consent_requests", "FlowLockedBy", "VARCHAR(64)"),
         ("abha_consent_requests", "FlowLockedAt", "DATETIME DEFAULT NULL"),
+        ("abha_consent_requests", "SweepAttempts", "INT DEFAULT 0"),
         ("abha_care_contexts", "HiType", "VARCHAR(64) DEFAULT 'OPConsultation'"),
         ("abha_care_contexts", "AbdmRequestId", "VARCHAR(128)"),
         ("abha_care_contexts", "AbhaAddress", "VARCHAR(128)"),
@@ -319,6 +320,7 @@ def init_db() -> None:
                 `Direction` VARCHAR(16) DEFAULT 'HIU',
                 `FlowLockedBy` VARCHAR(64),
                 `FlowLockedAt` DATETIME DEFAULT NULL,
+                `SweepAttempts` INT DEFAULT 0,
                 `CreatedDate` VARCHAR(64),
                 `UpdatedDate` VARCHAR(64), `ErrorSource` VARCHAR(32), `ErrorCode` VARCHAR(64),
                 `ErrorMessage` TEXT, `ErrorAt` VARCHAR(64), PRIMARY KEY (`ConsentRequestId`),
@@ -1346,11 +1348,13 @@ def update_consent_flow_state(
                     LastError = %s,
                     StatusUpdatedAt = %s,
                     Direction = %s,
+                    SweepAttempts = IF(%s, 0, COALESCE(SweepAttempts, 0)),
                     UpdatedDate = %s{err_sql}
                 WHERE ConsentRequestId = %s
             """, (
                 eff_status, eff_flow_status, eff_step, eff_txn,
-                new_steps_json, eff_last_err, ts, eff_dir, ts, crid
+                new_steps_json, eff_last_err, ts, eff_dir,
+                1 if (clear_error and can_advance) else 0, ts, crid
             ))
             conn.commit()
             return can_advance
@@ -1624,17 +1628,29 @@ def release_consent_flow_lock(consent_request_id: str, owner_token: str) -> bool
         return False
 
 
-def list_stale_hiu_consent_requests(stale_after_sec: int = 300) -> list[str]:
+def list_stale_hiu_consent_requests(stale_after_sec: int = 300, min_age_sec: int = 0) -> list[str]:
     """
     Return ConsentRequestIds for HIU/BOTH rows left mid-chain at HIU_CONSENT_GRANTED/STATUS/ARTEFACT
     with no active worker lock (or stale DATETIME lock after crash/restart).
+    When min_age_sec > 0, requires row age >= min_age_sec so fresh callbacks are not double-picked.
     Never picks up FAILED*, COMPLETED, or PATIENT_DECISION rows.
     """
     ttl_sec = max(1, int(stale_after_sec))
+    age_sec = max(0, int(min_age_sec))
     try:
         with get_db_connection() as conn:
             cur = conn.cursor()
-            sql = """
+            age_sql = ""
+            params: tuple = (ttl_sec,)
+            if age_sec > 0:
+                age_sql = """
+                  AND STR_TO_DATE(
+                        SUBSTRING(COALESCE(NULLIF(StatusUpdatedAt, ''), NULLIF(UpdatedDate, ''), CreatedDate), 1, 19),
+                        '%%Y-%%m-%%dT%%H:%%i:%%s'
+                      ) <= DATE_SUB(UTC_TIMESTAMP(), INTERVAL %s SECOND)
+                """
+                params = (ttl_sec, age_sec)
+            sql = f"""
                 SELECT ConsentRequestId FROM abha_consent_requests
                 WHERE Direction IN ('HIU', 'BOTH')
                   AND Status = 'GRANTED'
@@ -1645,17 +1661,97 @@ def list_stale_hiu_consent_requests(stale_after_sec: int = 300) -> list[str]:
                       OR FlowLockedAt IS NULL
                       OR FlowLockedAt < DATE_SUB(UTC_TIMESTAMP(), INTERVAL %s SECOND)
                   )
+                  {age_sql}
                 ORDER BY UpdatedDate ASC LIMIT 50
             """
             try:
-                cur.execute(sql, (ttl_sec,))
+                cur.execute(sql, params)
             except Exception:
                 _ensure_table_columns(conn)
-                cur.execute(sql, (ttl_sec,))
+                cur.execute(sql, params)
             return [str(r["ConsentRequestId"]) for r in cur.fetchall() if r.get("ConsentRequestId")]
     except Exception as e:
         log.warning("Could not list stale HIU consent requests: %s", e)
         return []
+
+
+def record_hiu_sweep_attempt(consent_request_id: str, max_attempts: int) -> str:
+    """
+    Track periodic sweep attempts for a stuck HIU consent row.
+    Returns 'RETRY' and increments SweepAttempts if attempts < max_attempts;
+    otherwise marks the row FAILED (SWEEP_MAX_ATTEMPTS_EXCEEDED) and returns 'EXHAUSTED'.
+    """
+    crid = str(consent_request_id or "").strip()
+    limit = max(1, int(max_attempts))
+    if not crid:
+        return "RETRY"
+    ts = now_iso()
+    try:
+        with get_db_connection() as conn:
+            cur = conn.cursor()
+            try:
+                cur.execute(
+                    "SELECT SweepAttempts, FlowStep, Status FROM abha_consent_requests WHERE ConsentRequestId = %s FOR UPDATE",
+                    (crid,),
+                )
+            except Exception:
+                _ensure_table_columns(conn)
+                cur.execute(
+                    "SELECT SweepAttempts, FlowStep, Status FROM abha_consent_requests WHERE ConsentRequestId = %s FOR UPDATE",
+                    (crid,),
+                )
+            row = cur.fetchone()
+            if not row:
+                return "EXHAUSTED"
+            attempts = int(row.get("SweepAttempts") or 0)
+            if attempts >= limit:
+                err_msg = (
+                    f"HIU auto-flow recovery stopped after exceeding maximum {limit} periodic sweep attempt(s); "
+                    "click Resume HIU to retry."
+                )
+                cur.execute(
+                    """
+                    UPDATE abha_consent_requests
+                    SET Status = %s,
+                        FlowStep = %s,
+                        FlowStatus = %s,
+                        ErrorSource = %s,
+                        ErrorCode = %s,
+                        ErrorMessage = %s,
+                        LastError = %s,
+                        ErrorAt = %s,
+                        StatusUpdatedAt = %s,
+                        UpdatedDate = %s,
+                        FlowLockedBy = NULL,
+                        FlowLockedAt = NULL
+                    WHERE ConsentRequestId = %s
+                    """,
+                    (
+                        C.STATUS_FAILED,
+                        f"{C.STATUS_FAILED}:SWEEP_EXHAUSTED",
+                        f"{C.STATUS_FAILED} (SWEEP_EXHAUSTED)",
+                        "TECHNICAL_ERROR",
+                        "SWEEP_MAX_ATTEMPTS_EXCEEDED",
+                        err_msg,
+                        err_msg,
+                        ts,
+                        ts,
+                        ts,
+                        crid,
+                    ),
+                )
+                conn.commit()
+                log.error("[HIU-SWEEP] Consent %s reached max sweep attempts (%d); marked FAILED.", crid, limit)
+                return "EXHAUSTED"
+            cur.execute(
+                "UPDATE abha_consent_requests SET SweepAttempts = %s, UpdatedDate = %s WHERE ConsentRequestId = %s",
+                (attempts + 1, ts, crid),
+            )
+            conn.commit()
+            return "RETRY"
+    except Exception as e:
+        log.warning("Could not update sweep attempt counter for %s: %s", crid, e)
+        return "RETRY"
 
 
 def extract_error_details(raw_err: Any, fallback_code: str = "") -> tuple[str, str]:
