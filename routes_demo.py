@@ -415,7 +415,7 @@ function copyPreJson(btn, preSelector='pre'){
   const card = btn.closest('.card') || btn.parentElement;
   const pre = card ? card.querySelector(preSelector) : null;
   if(pre){
-    const raw = (pre.textContent || pre.innerText || '').replace(/^(REQ|RES):\s*/,'');
+    const raw = (pre.textContent || pre.innerText || '').replace(/^(REQ|RES):\\s*/,'');
     copyTextVal(btn, raw);
   }
 }

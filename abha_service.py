@@ -768,7 +768,7 @@ async def _search_stage_b(patient_id: str, data: dict) -> dict:
     accounts = search_meta.get("accounts") or []
 
     if target_addr or target_num:
-        # Derive lookup digits from abhaNumber, numeric abhaAddress (e.g. 91257777867132@sbx), or DB mapping
+        # Derive lookup digits from abhaNumber, numeric abhaAddress (e.g. 91000000001234@sbx), or DB mapping
         addr_digits = ""
         if target_addr:
             addr_local = target_addr.split("@", 1)[0].replace("-", "").strip()
@@ -811,7 +811,7 @@ async def _search_stage_b(patient_id: str, data: dict) -> dict:
                 selected_index = abdm_index
                 break
 
-            # 2. Masked ABHA number match (e.g. 'xx-xxxx-xxxx-7132' matches '91257777867132@sbx', '91-2577-7786-7132', or '7132')
+            # 2. Masked ABHA number match (e.g. 'xx-xxxx-xxxx-1234' matches '91000000001234@sbx', '91-0000-0000-1234', or '1234')
             cand_vis_digits = "".join(c for c in cand_raw_num if c.isdigit())
             if lookup_digits and len(cand_vis_digits) >= 4:
                 if lookup_digits.endswith(cand_vis_digits) or cand_vis_digits.endswith(lookup_digits):
