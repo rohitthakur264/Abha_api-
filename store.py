@@ -1848,6 +1848,22 @@ def update_consent_status(consent_request_id: str, status: str, consent_artefact
 health_info_transfers: dict[str, dict] = {}
 
 
+def _is_mysql_deadlock_or_lock_wait(exc: Exception) -> bool:
+    """Return True when MySQL raised ER_LOCK_DEADLOCK (1213) or ER_LOCK_WAIT_TIMEOUT (1205)."""
+    cur_exc: Any = exc
+    seen: set[int] = set()
+    while cur_exc is not None and id(cur_exc) not in seen:
+        seen.add(id(cur_exc))
+        args = getattr(cur_exc, "args", ()) or ()
+        if args and isinstance(args[0], int) and args[0] in (1213, 1205):
+            return True
+        msg = str(cur_exc).lower()
+        if "1213" in msg or "1205" in msg or "deadlock" in msg or "lock wait timeout" in msg:
+            return True
+        cur_exc = getattr(cur_exc, "__cause__", None) or getattr(cur_exc, "__context__", None)
+    return False
+
+
 def save_health_information_transfer(
     transaction_id: str,
     request_id: str,
@@ -1880,41 +1896,48 @@ def save_health_information_transfer(
     if patient_id:
         health_info_transfers[f"PAT:{patient_id}"] = entry
 
-    try:
-        conn = get_db_connection()
+    sql = """
+        INSERT INTO abha_health_information_transfers (
+            TransactionId, RequestId, PatientId, ConsentArtefactId, DateFrom, DateTo,
+            DataPushUrl, Status, RecordCount, ReceivedAt, CreatedDate, UpdatedDate
+        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        ON DUPLICATE KEY UPDATE
+            RequestId = IF(COALESCE(VALUES(RequestId), '') = '', RequestId, VALUES(RequestId)),
+            PatientId = IF(COALESCE(VALUES(PatientId), '') = '', PatientId, VALUES(PatientId)),
+            ConsentArtefactId = IF(COALESCE(VALUES(ConsentArtefactId), '') = '', ConsentArtefactId, VALUES(ConsentArtefactId)),
+            DateFrom = IF(COALESCE(VALUES(DateFrom), '') = '', DateFrom, VALUES(DateFrom)),
+            DateTo = IF(COALESCE(VALUES(DateTo), '') = '', DateTo, VALUES(DateTo)),
+            DataPushUrl = IF(COALESCE(VALUES(DataPushUrl), '') = '', DataPushUrl, VALUES(DataPushUrl)),
+            Status = VALUES(Status),
+            RecordCount = VALUES(RecordCount),
+            ReceivedAt = VALUES(ReceivedAt),
+            UpdatedDate = VALUES(UpdatedDate)
+    """
+    params = (
+        transaction_id, request_id, str(patient_id), consent_artefact_id, date_from, date_to,
+        data_push_url, status, record_count, rx_at, ts, ts
+    )
+    max_attempts = max(1, int(config.ABDM_REKEY_MAX_ATTEMPTS))
+    backoff_base = max(0.01, float(config.ABDM_REKEY_RETRY_BACKOFF_SECONDS))
+    for attempt in range(1, max_attempts + 1):
         try:
-            sql = """
-                INSERT INTO abha_health_information_transfers (
-                    TransactionId, RequestId, PatientId, ConsentArtefactId, DateFrom, DateTo,
-                    DataPushUrl, Status, RecordCount, ReceivedAt, CreatedDate, UpdatedDate
-                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                ON DUPLICATE KEY UPDATE
-                    RequestId = VALUES(RequestId),
-                    PatientId = VALUES(PatientId),
-                    ConsentArtefactId = VALUES(ConsentArtefactId),
-                    DateFrom = VALUES(DateFrom),
-                    DateTo = VALUES(DateTo),
-                    DataPushUrl = IF(COALESCE(VALUES(DataPushUrl), '') = '', DataPushUrl, VALUES(DataPushUrl)),
-                    Status = VALUES(Status),
-                    RecordCount = VALUES(RecordCount),
-                    ReceivedAt = VALUES(ReceivedAt),
-                    UpdatedDate = VALUES(UpdatedDate)
-            """
-            params = (
-                transaction_id, request_id, str(patient_id), consent_artefact_id, date_from, date_to,
-                data_push_url, status, record_count, rx_at, ts, ts
-            )
-            try:
-                conn.execute(sql, params)
-            except Exception:
-                _ensure_table_columns(conn)
-                conn.execute(sql, params)
-            conn.commit()
-            log.info("[MySQL] Saved Health Information Transfer %s (Status: %s)", transaction_id, status)
-        finally:
-            conn.close()
-    except Exception as e:
-        log.warning("Could not save health info transfer to DB: %s", e)
+            with get_db_connection() as conn:
+                try:
+                    conn.execute(sql, params)
+                except Exception as col_exc:
+                    if _is_mysql_deadlock_or_lock_wait(col_exc):
+                        raise
+                    _ensure_table_columns(conn)
+                    conn.execute(sql, params)
+                conn.commit()
+                log.info("[MySQL] Saved Health Information Transfer %s (Status: %s)", transaction_id, status)
+                return
+        except Exception as e:
+            if _is_mysql_deadlock_or_lock_wait(e) and attempt < max_attempts:
+                time.sleep(backoff_base * attempt)
+                continue
+            log.warning("Could not save health info transfer to DB: %s", e)
+            return
 
 
 def update_health_information_transfer_status(
@@ -2058,177 +2081,191 @@ def rekey_health_information_transfer(
 
     old_tid = ""
     merged_entry: dict | None = None
-    try:
-        with get_db_connection() as conn:
-            cur = conn.cursor()
-            try:
-                old_row = None
-                if lookup:
-                    cur.execute(
-                        """
-                        SELECT * FROM abha_health_information_transfers
-                        WHERE RequestId = %s OR TransactionId = %s
-                        ORDER BY (TransactionId = %s) DESC, CreatedDate DESC
-                        LIMIT 1 FOR UPDATE
-                        """,
-                        (lookup, lookup, lookup),
-                    )
-                    old_row = cur.fetchone()
-                cur.execute(
-                    "SELECT * FROM abha_health_information_transfers WHERE TransactionId = %s LIMIT 1 FOR UPDATE",
-                    (new_tid,),
-                )
-                dest_row = cur.fetchone()
+    max_attempts = max(1, int(config.ABDM_REKEY_MAX_ATTEMPTS))
+    backoff_base = max(0.01, float(config.ABDM_REKEY_RETRY_BACKOFF_SECONDS))
 
-                ts = now_iso()
-                old_tid = str((old_row or {}).get("TransactionId") or "").strip()
-                prov_req_id = str((old_row or {}).get("RequestId") or "").strip()
-                art_id = str((dest_row or {}).get("ConsentArtefactId") or (old_row or {}).get("ConsentArtefactId") or "").strip()
-
-                if dest_row and old_row and old_tid and old_tid != new_tid:
-                    # Collision case (HIP request arrived before HIU on-request): merge into dest_row without losing fields
-                    dest_placeholders = (new_tid,)
-                    m_req_id = _merge_transfer_field(dest_row.get("RequestId"), old_row.get("RequestId"), *dest_placeholders)
-                    m_pid = _merge_transfer_field(dest_row.get("PatientId"), old_row.get("PatientId"))
-                    m_art = _merge_transfer_field(dest_row.get("ConsentArtefactId"), old_row.get("ConsentArtefactId"))
-                    m_dfrom = _merge_transfer_field(dest_row.get("DateFrom"), old_row.get("DateFrom"))
-                    m_dto = _merge_transfer_field(dest_row.get("DateTo"), old_row.get("DateTo"))
-                    m_push = _merge_transfer_field(dest_row.get("DataPushUrl"), old_row.get("DataPushUrl"))
-                    m_rx = _merge_transfer_field(dest_row.get("ReceivedAt"), old_row.get("ReceivedAt"))
-                    m_err_src = _merge_transfer_field(dest_row.get("ErrorSource"), old_row.get("ErrorSource")) or None
-                    m_err_code = _merge_transfer_field(dest_row.get("ErrorCode"), old_row.get("ErrorCode")) or None
-                    m_err_msg = _merge_transfer_field(dest_row.get("ErrorMessage"), old_row.get("ErrorMessage")) or None
-                    m_err_at = _merge_transfer_field(dest_row.get("ErrorAt"), old_row.get("ErrorAt")) or None
-                    m_count = max(int(dest_row.get("RecordCount") or 0), int(old_row.get("RecordCount") or 0))
-                    dest_st = str(dest_row.get("Status") or "").strip().upper()
-                    old_st = str(old_row.get("Status") or "").strip().upper()
-                    if status:
-                        m_status = status
-                    elif dest_st == C.STATUS_COMPLETED or old_st == C.STATUS_COMPLETED:
-                        m_status = C.STATUS_COMPLETED
-                    else:
-                        m_status = dest_st or old_st or C.STATUS_REQUESTED
-
-                    cur.execute(
-                        """
-                        UPDATE abha_health_information_transfers
-                        SET RequestId = %s, PatientId = %s, ConsentArtefactId = %s,
-                            DateFrom = %s, DateTo = %s, DataPushUrl = %s,
-                            Status = %s, RecordCount = %s, ReceivedAt = %s, UpdatedDate = %s,
-                            ErrorSource = %s, ErrorCode = %s, ErrorMessage = %s, ErrorAt = %s
-                        WHERE TransactionId = %s
-                        """,
-                        (
-                            m_req_id, m_pid, m_art,
-                            m_dfrom, m_dto, m_push,
-                            m_status, m_count, m_rx or ts, ts,
-                            m_err_src, m_err_code, m_err_msg, m_err_at,
-                            new_tid,
-                        ),
-                    )
-                    art_id = m_art or art_id
-                    final_pid = m_pid
-                elif old_row and not dest_row:
-                    # Normal order (HIU callback arrives first): rename provisional TransactionId in place
-                    final_pid = str(old_row.get("PatientId") or "").strip()
-                    if status:
+    for attempt in range(1, max_attempts + 1):
+        try:
+            with get_db_connection() as conn:
+                cur = conn.cursor()
+                try:
+                    old_row = None
+                    if lookup:
                         cur.execute(
-                            "UPDATE abha_health_information_transfers SET TransactionId = %s, Status = %s, UpdatedDate = %s WHERE TransactionId = %s",
-                            (new_tid, status, ts, old_tid),
+                            """
+                            SELECT * FROM abha_health_information_transfers
+                            WHERE RequestId = %s OR TransactionId = %s
+                            ORDER BY (TransactionId = %s) DESC, CreatedDate DESC
+                            LIMIT 1 FOR UPDATE
+                            """,
+                            (lookup, lookup, lookup),
                         )
-                    else:
+                        old_row = cur.fetchone()
+                    cur.execute(
+                        "SELECT * FROM abha_health_information_transfers WHERE TransactionId = %s LIMIT 1 FOR UPDATE",
+                        (new_tid,),
+                    )
+                    dest_row = cur.fetchone()
+
+                    ts = now_iso()
+                    old_tid = str((old_row or {}).get("TransactionId") or "").strip()
+                    prov_req_id = str((old_row or {}).get("RequestId") or "").strip()
+                    art_id = str((dest_row or {}).get("ConsentArtefactId") or (old_row or {}).get("ConsentArtefactId") or "").strip()
+
+                    if dest_row and old_row and old_tid and old_tid != new_tid:
+                        # Collision case (HIP request arrived before HIU on-request): merge into dest_row without losing fields
+                        dest_placeholders = (new_tid,)
+                        m_req_id = _merge_transfer_field(dest_row.get("RequestId"), old_row.get("RequestId"), *dest_placeholders)
+                        m_pid = _merge_transfer_field(dest_row.get("PatientId"), old_row.get("PatientId"))
+                        m_art = _merge_transfer_field(dest_row.get("ConsentArtefactId"), old_row.get("ConsentArtefactId"))
+                        m_dfrom = _merge_transfer_field(dest_row.get("DateFrom"), old_row.get("DateFrom"))
+                        m_dto = _merge_transfer_field(dest_row.get("DateTo"), old_row.get("DateTo"))
+                        m_push = _merge_transfer_field(dest_row.get("DataPushUrl"), old_row.get("DataPushUrl"))
+                        m_rx = _merge_transfer_field(dest_row.get("ReceivedAt"), old_row.get("ReceivedAt"))
+                        m_err_src = _merge_transfer_field(dest_row.get("ErrorSource"), old_row.get("ErrorSource")) or None
+                        m_err_code = _merge_transfer_field(dest_row.get("ErrorCode"), old_row.get("ErrorCode")) or None
+                        m_err_msg = _merge_transfer_field(dest_row.get("ErrorMessage"), old_row.get("ErrorMessage")) or None
+                        m_err_at = _merge_transfer_field(dest_row.get("ErrorAt"), old_row.get("ErrorAt")) or None
+                        m_count = max(int(dest_row.get("RecordCount") or 0), int(old_row.get("RecordCount") or 0))
+                        dest_st = str(dest_row.get("Status") or "").strip().upper()
+                        old_st = str(old_row.get("Status") or "").strip().upper()
+                        if status:
+                            m_status = status
+                        elif dest_st == C.STATUS_COMPLETED or old_st == C.STATUS_COMPLETED:
+                            m_status = C.STATUS_COMPLETED
+                        else:
+                            m_status = dest_st or old_st or C.STATUS_REQUESTED
+
                         cur.execute(
-                            "UPDATE abha_health_information_transfers SET TransactionId = %s, UpdatedDate = %s WHERE TransactionId = %s",
+                            """
+                            UPDATE abha_health_information_transfers
+                            SET RequestId = %s, PatientId = %s, ConsentArtefactId = %s,
+                                DateFrom = %s, DateTo = %s, DataPushUrl = %s,
+                                Status = %s, RecordCount = %s, ReceivedAt = %s, UpdatedDate = %s,
+                                ErrorSource = %s, ErrorCode = %s, ErrorMessage = %s, ErrorAt = %s
+                            WHERE TransactionId = %s
+                            """,
+                            (
+                                m_req_id, m_pid, m_art,
+                                m_dfrom, m_dto, m_push,
+                                m_status, m_count, m_rx or ts, ts,
+                                m_err_src, m_err_code, m_err_msg, m_err_at,
+                                new_tid,
+                            ),
+                        )
+                        art_id = m_art or art_id
+                        final_pid = m_pid
+                    elif old_row and not dest_row:
+                        # Normal order (HIU callback arrives first): rename provisional TransactionId in place
+                        final_pid = str(old_row.get("PatientId") or "").strip()
+                        if status:
+                            cur.execute(
+                                "UPDATE abha_health_information_transfers SET TransactionId = %s, Status = %s, UpdatedDate = %s WHERE TransactionId = %s",
+                                (new_tid, status, ts, old_tid),
+                            )
+                        else:
+                            cur.execute(
+                                "UPDATE abha_health_information_transfers SET TransactionId = %s, UpdatedDate = %s WHERE TransactionId = %s",
+                                (new_tid, ts, old_tid),
+                            )
+                    elif dest_row:
+                        # Duplicate callback or dest_row already present without provisional row
+                        final_pid = str(dest_row.get("PatientId") or "").strip()
+                        if status:
+                            cur.execute(
+                                "UPDATE abha_health_information_transfers SET Status = %s, UpdatedDate = %s WHERE TransactionId = %s",
+                                (status, ts, new_tid),
+                            )
+                    else:
+                        final_pid = ""
+
+                    # Copy/merge Fidelius HIU key session BEFORE removing any provisional row
+                    _merge_hiu_key_sessions_conn(
+                        cur,
+                        lookup=lookup,
+                        old_tid=old_tid,
+                        new_tid=new_tid,
+                        patient_id=final_pid,
+                        ts=ts,
+                    )
+
+                    # Propagate new_tid onto parent HIU/BOTH consent request strictly (no cross-patient bleed)
+                    if old_tid and old_tid != new_tid:
+                        cur.execute(
+                            """
+                            UPDATE abha_consent_requests
+                            SET TransactionId = %s, UpdatedDate = %s
+                            WHERE COALESCE(Direction, 'HIU') IN ('HIU', 'BOTH')
+                              AND TransactionId = %s
+                            """,
                             (new_tid, ts, old_tid),
                         )
-                elif dest_row:
-                    # Duplicate callback or dest_row already present without provisional row
-                    final_pid = str(dest_row.get("PatientId") or "").strip()
-                    if status:
+                    if prov_req_id:
                         cur.execute(
-                            "UPDATE abha_health_information_transfers SET Status = %s, UpdatedDate = %s WHERE TransactionId = %s",
-                            (status, ts, new_tid),
+                            """
+                            UPDATE abha_consent_requests
+                            SET TransactionId = %s, UpdatedDate = %s
+                            WHERE COALESCE(Direction, 'HIU') IN ('HIU', 'BOTH')
+                              AND COALESCE(AbdmRequestId, '') = %s
+                              AND (TransactionId IS NULL OR TransactionId = '' OR TransactionId = %s OR TransactionId = %s)
+                            """,
+                            (new_tid, ts, prov_req_id, old_tid or "", lookup),
                         )
-                else:
-                    final_pid = ""
+                    if art_id and len(art_id) >= 8:
+                        cur.execute(
+                            """
+                            UPDATE abha_consent_requests
+                            SET TransactionId = %s, UpdatedDate = %s
+                            WHERE COALESCE(Direction, 'HIU') IN ('HIU', 'BOTH')
+                              AND (TransactionId IS NULL OR TransactionId = '' OR TransactionId = %s)
+                              AND (ConsentRequestId = %s OR ConsentArtefactIds LIKE %s)
+                            """,
+                            (new_tid, ts, old_tid or "", art_id, f"%{art_id}%"),
+                        )
 
-                # Copy/merge Fidelius HIU key session BEFORE removing any provisional row
-                _merge_hiu_key_sessions_conn(
-                    cur,
-                    lookup=lookup,
-                    old_tid=old_tid,
-                    new_tid=new_tid,
-                    patient_id=final_pid,
-                    ts=ts,
+                    if old_tid and old_tid != new_tid:
+                        cur.execute(
+                            "UPDATE abha_health_records SET TransactionId = %s WHERE TransactionId = %s",
+                            (new_tid, old_tid),
+                        )
+                        if dest_row:
+                            cur.execute(
+                                "DELETE FROM abha_health_information_transfers WHERE TransactionId = %s AND TransactionId <> %s",
+                                (old_tid, new_tid),
+                            )
+
+                    conn.commit()
+                except Exception:
+                    conn.rollback()
+                    raise
+
+            merged_entry = get_health_information_transfer(new_tid, allow_patient_fallback=False)
+            if merged_entry:
+                if old_tid and old_tid != new_tid:
+                    health_info_transfers.pop(old_tid, None)
+                health_info_transfers[new_tid] = merged_entry
+                if merged_entry.get("requestId"):
+                    health_info_transfers[merged_entry["requestId"]] = merged_entry
+                mpid = str(merged_entry.get("patientId") or "").strip()
+                if mpid:
+                    cur_pat = health_info_transfers.get(f"PAT:{mpid}")
+                    if not cur_pat or cur_pat.get("transactionId") in (old_tid, new_tid):
+                        health_info_transfers[f"PAT:{mpid}"] = merged_entry
+            return merged_entry
+        except Exception as e:
+            if _is_mysql_deadlock_or_lock_wait(e) and attempt < max_attempts:
+                delay = backoff_base * attempt
+                log.warning(
+                    "[REKEY] Deadlock/lock-wait on attempt %d/%d for old_tid=%s new_tid=%s; retrying in %.2fs: %s",
+                    attempt, max_attempts, old_tid or lookup, new_tid, delay, e,
                 )
-
-                # Propagate new_tid onto parent HIU/BOTH consent request strictly (no cross-patient bleed)
-                if old_tid and old_tid != new_tid:
-                    cur.execute(
-                        """
-                        UPDATE abha_consent_requests
-                        SET TransactionId = %s, UpdatedDate = %s
-                        WHERE COALESCE(Direction, 'HIU') IN ('HIU', 'BOTH')
-                          AND TransactionId = %s
-                        """,
-                        (new_tid, ts, old_tid),
-                    )
-                if prov_req_id:
-                    cur.execute(
-                        """
-                        UPDATE abha_consent_requests
-                        SET TransactionId = %s, UpdatedDate = %s
-                        WHERE COALESCE(Direction, 'HIU') IN ('HIU', 'BOTH')
-                          AND COALESCE(AbdmRequestId, '') = %s
-                          AND (TransactionId IS NULL OR TransactionId = '' OR TransactionId = %s OR TransactionId = %s)
-                        """,
-                        (new_tid, ts, prov_req_id, old_tid or "", lookup),
-                    )
-                if art_id and len(art_id) >= 8:
-                    cur.execute(
-                        """
-                        UPDATE abha_consent_requests
-                        SET TransactionId = %s, UpdatedDate = %s
-                        WHERE COALESCE(Direction, 'HIU') IN ('HIU', 'BOTH')
-                          AND (TransactionId IS NULL OR TransactionId = '' OR TransactionId = %s)
-                          AND (ConsentRequestId = %s OR ConsentArtefactIds LIKE %s)
-                        """,
-                        (new_tid, ts, old_tid or "", art_id, f"%{art_id}%"),
-                    )
-
-                if old_tid and old_tid != new_tid:
-                    cur.execute(
-                        "UPDATE abha_health_records SET TransactionId = %s WHERE TransactionId = %s",
-                        (new_tid, old_tid),
-                    )
-                    if dest_row:
-                        cur.execute(
-                            "DELETE FROM abha_health_information_transfers WHERE TransactionId = %s AND TransactionId <> %s",
-                            (old_tid, new_tid),
-                        )
-
-                conn.commit()
-            except Exception as e:
-                conn.rollback()
-                log.error("[REKEY] Could not rekey health transfer old_tid=%s new_tid=%s: %s", old_tid or lookup, new_tid, e)
-                return None
-
-        merged_entry = get_health_information_transfer(new_tid, allow_patient_fallback=False)
-        if merged_entry:
-            if old_tid and old_tid != new_tid:
-                health_info_transfers.pop(old_tid, None)
-            health_info_transfers[new_tid] = merged_entry
-            if merged_entry.get("requestId"):
-                health_info_transfers[merged_entry["requestId"]] = merged_entry
-            mpid = str(merged_entry.get("patientId") or "").strip()
-            if mpid:
-                cur_pat = health_info_transfers.get(f"PAT:{mpid}")
-                if not cur_pat or cur_pat.get("transactionId") in (old_tid, new_tid):
-                    health_info_transfers[f"PAT:{mpid}"] = merged_entry
-        return merged_entry
-    except Exception as e:
-        log.error("[REKEY] Could not rekey health transfer old_tid=%s new_tid=%s: %s", old_tid or lookup, new_tid, e)
-        return None
+                time.sleep(delay)
+                continue
+            log.error(
+                "[REKEY] Could not rekey health transfer old_tid=%s new_tid=%s after %d attempt(s): %s",
+                old_tid or lookup, new_tid, attempt, e,
+            )
+            return None
 
 
 def get_health_information_transfer(transaction_id: str, allow_patient_fallback: bool = True) -> dict | None:

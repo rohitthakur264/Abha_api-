@@ -1608,6 +1608,177 @@ def test_15_rekey_collision_merge_and_periodic_sweep():
     print("[PASS] Test 15: Risk 3 collision-safe transactional rekey (a/b/c/d) + periodic HIU sweep verified cleanly.")
 
 
+def test_16_concurrent_barrier_rekey_race_20x():
+    """
+    Runs 20 synchronized two-thread barrier races between:
+      - Thread A: POST /api/v3/hip/health-information/request
+      - Thread B: POST /api/v3/hiu/health-information/on-request
+    plus deterministic PyMySQL 1213 deadlock retry & error-escalation verification.
+    """
+    import logging
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    import httpx
+    import crypto_fidelius
+
+    _reset_db()
+    routes_abdm._hiu_fidelius_keys.clear()
+    _seed_patient("114", "Suresh Menon", "suresh@sbx")
+    ok_202 = httpx.Response(202, text="")
+
+    client_a = TestClient(app)
+    client_b = TestClient(app)
+    client_push = TestClient(app)
+
+    with patch.object(routes_abdm, "abdm_http_request", AsyncMock(return_value=ok_202)):
+        for i in range(20):
+            crid = f"cr-bar-{i}"
+            art = f"art-bar-{i:04d}"
+            req_id = f"req-bar-{i}"
+            abdm_tid = f"abdm-bar-{i}"
+
+            store.save_consent_request(
+                crid, "114", "suresh@sbx", config.HIP_ID,
+                {"code": "CAREMGT", "text": "Care Management"}, ["OPConsultation"],
+                "2026-01-01T00:00:00Z", "2026-12-31T00:00:00Z",
+                abdm_request_id=req_id,
+            )
+            store.update_consent_status(crid, "GRANTED", [art])
+            store.upsert_hip_consent_row(consent_id=art, consent_request_id=crid, patient_id="114", patient_abha_address="suresh@sbx", hip_id=config.HIP_ID)
+
+            hiu_priv, hiu_pub, hiu_nonce = crypto_fidelius.generate_keypair()
+            routes_abdm._save_hiu_fidelius_keys(req_id, "114", {"priv": hiu_priv, "pub": hiu_pub, "nonce": hiu_nonce, "patientId": "114"})
+            store.save_health_information_transfer(
+                transaction_id=req_id,
+                request_id=req_id,
+                patient_id="114",
+                consent_artefact_id=art,
+                date_from="2026-01-01T00:00:00Z",
+                date_to="2026-12-31T00:00:00Z",
+                status="REQUESTED",
+                data_push_url="https://hiu.example/push",
+            )
+            km_hiu = crypto_fidelius.create_key_material(hiu_pub, hiu_nonce)
+            barrier = threading.Barrier(2)
+
+            def _call_hip():
+                barrier.wait(timeout=5)
+                return client_a.post(
+                    "/api/v3/hip/health-information/request",
+                    headers={"request-id": f"req-hip-bar-{i}"},
+                    json={
+                        "requestId": f"req-hip-bar-{i}",
+                        "hiRequest": {
+                            "transactionId": abdm_tid,
+                            "consent": {"id": art},
+                            "dateRange": {"from": "2026-01-01T00:00:00Z", "to": "2026-12-31T00:00:00Z"},
+                            "dataPushUrl": "https://ext-bar.example/push",
+                            "keyMaterial": km_hiu,
+                        },
+                    },
+                )
+
+            def _call_hiu_on_req():
+                barrier.wait(timeout=5)
+                return client_b.post(
+                    "/api/v3/hiu/health-information/on-request",
+                    json={
+                        "response": {"requestId": req_id},
+                        "hiRequest": {"transactionId": abdm_tid, "sessionStatus": "ACKNOWLEDGED"},
+                    },
+                )
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                fa = pool.submit(_call_hip)
+                fb = pool.submit(_call_hiu_on_req)
+                ra = fa.result(timeout=15)
+                rb = fb.result(timeout=15)
+
+            assert ra.status_code == 200, f"Iter {i} HIP error: {ra.text}"
+            assert rb.status_code == 200, f"Iter {i} HIU error: {rb.text}"
+
+            with store.get_db_connection() as conn:
+                cur = conn.cursor()
+                cur.execute(
+                    "SELECT * FROM abha_health_information_transfers WHERE TransactionId IN (%s, %s)",
+                    (req_id, abdm_tid),
+                )
+                rows = cur.fetchall()
+                assert len(rows) == 1, f"Iter {i}: Expected 1 transfer row, got {rows}"
+                assert rows[0]["TransactionId"] == abdm_tid, rows[0]
+                assert rows[0]["PatientId"] == "114", rows[0]
+                assert rows[0]["ConsentArtefactId"] == art, rows[0]
+                assert rows[0]["DataPushUrl"], rows[0]
+
+            crow = store.get_consent_request(crid, direction_filter=("HIU",))
+            assert crow["transactionId"] == abdm_tid, f"Iter {i}: {crow}"
+            resolved_k = routes_abdm._resolve_hiu_fidelius_keys(abdm_tid, "114")
+            assert resolved_k and resolved_k.get("priv") == hiu_priv, f"Iter {i}: lost priv key"
+
+            # Encrypt and push sample payload on final iteration (and first/tenth) to confirm full decrypt path
+            if i in (0, 9, 19):
+                hip_priv, hip_pub, hip_nonce = crypto_fidelius.generate_keypair()
+                hip_km = crypto_fidelius.create_key_material(hip_pub, hip_nonce)
+                enc_b64, csum = crypto_fidelius.encrypt_health_data(
+                    json.dumps({"resourceType": "Bundle", "type": "document", "diagnosis": f"BarrierDiag-{i}"}),
+                    sender_priv_b64=hip_priv,
+                    sender_nonce_b64=hip_nonce,
+                    receiver_pub_b64=hiu_pub,
+                    receiver_nonce_b64=hiu_nonce,
+                )
+                rpush = client_push.post("/api/abdm/hiu/data/push", json={
+                    "pageNumber": 0,
+                    "pageCount": 1,
+                    "transactionId": abdm_tid,
+                    "patientId": "114",
+                    "entries": [{"content": enc_b64, "checksum": csum, "media": "application/fhir+json", "careContextReference": f"CC-BAR-{i}"}],
+                    "keyMaterial": hip_km,
+                })
+                assert rpush.status_code == 200, f"Iter {i} push failed: {rpush.text}"
+                recs = store.get_health_records("114", transaction_id=abdm_tid)
+                assert len(recs) == 1 and f"BarrierDiag-{i}" in json.dumps(recs[0]), recs
+
+    # Verify deadlock (1213) retries up to 3 attempts, warning on retries and logging ERROR only on final failure
+    class _ListHandler(logging.Handler):
+        def __init__(self):
+            super().__init__()
+            self.records = []
+        def emit(self, record):
+            self.records.append(record)
+
+    store.save_health_information_transfer("req-dl-1", "req-dl-1", "114", "art-dl-1", "2026-01-01", "2026-12-31", data_push_url="https://hiu.example/dl")
+    orig_get_conn = store.get_db_connection
+    dl_calls = {"n": 0}
+
+    def _deadlock_twice_then_ok():
+        dl_calls["n"] += 1
+        if dl_calls["n"] <= 2:
+            raise pymysql.err.OperationalError(1213, "Deadlock found when trying to get lock; try restarting transaction")
+        return orig_get_conn()
+
+    handler = _ListHandler()
+    store.log.addHandler(handler)
+    try:
+        with patch.object(store, "get_db_connection", side_effect=_deadlock_twice_then_ok):
+            res_dl_ok = store.rekey_health_information_transfer("req-dl-1", "abdm-dl-1")
+        assert res_dl_ok and res_dl_ok["transactionId"] == "abdm-dl-1", res_dl_ok
+        err_logs_1 = [r for r in handler.records if r.levelno >= logging.ERROR]
+        warn_logs_1 = [r for r in handler.records if r.levelno == logging.WARNING and "Deadlock/lock-wait" in r.getMessage()]
+        assert len(err_logs_1) == 0, f"Unexpected ERROR during retried deadlock recovery: {[r.getMessage() for r in err_logs_1]}"
+        assert len(warn_logs_1) == 2, warn_logs_1
+
+        handler.records.clear()
+        with patch.object(store, "get_db_connection", side_effect=pymysql.err.OperationalError(1213, "Deadlock found")):
+            res_dl_fail = store.rekey_health_information_transfer("abdm-dl-1", "abdm-dl-2")
+        assert res_dl_fail is None
+        err_logs_2 = [r for r in handler.records if r.levelno >= logging.ERROR]
+        assert len(err_logs_2) == 1 and "abdm-dl-1" in err_logs_2[0].getMessage() and "abdm-dl-2" in err_logs_2[0].getMessage()
+    finally:
+        store.log.removeHandler(handler)
+
+    print("[PASS] Test 16: 20x barrier race + 1213 deadlock retry (3 attempts, error only on final failure) passed.")
+
+
 if __name__ == "__main__":
     test_13_fhir_readable_formatter_and_view_modal()
     try:
@@ -1625,6 +1796,7 @@ if __name__ == "__main__":
         test_12_webhook_ack_failure_timestamp_preservation_push_guards_and_legacy_both()
         test_14_role_isolation_no_cross_role_fallback()
         test_15_rekey_collision_merge_and_periodic_sweep()
+        test_16_concurrent_barrier_rekey_race_20x()
         print("\nALL_MYSQL_FLOW_LIFECYCLE_TESTS_PASSED")
     finally:
         _drop_test_db()
