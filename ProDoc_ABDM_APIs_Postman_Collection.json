@@ -139,7 +139,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"patientId\": \"P10025\",\n  \"searchType\": \"MOBILE\",\n  \"searchValue\": \"8779441274\"\n}"
+              "raw": "{\n  \"patientId\": \"P10025\",\n  \"searchType\": \"MOBILE\",\n  \"searchValue\": \"9999999999\"\n}"
             },
             "url": {
               "raw": "http://localhost:8000/api/abdm/abha/search",
@@ -170,7 +170,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"patientId\": \"P10025\",\n  \"abhaNumber\": \"91372762677683\",\n  \"abhaAddress\": \"thakurrohan2@sbx\"\n}"
+              "raw": "{\n  \"patientId\": \"P10025\",\n  \"abhaNumber\": \"91000000000001\",\n  \"abhaAddress\": \"patient@sbx\"\n}"
             },
             "url": {
               "raw": "http://localhost:8000/api/abdm/abha/link-existing",
@@ -299,7 +299,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"patientId\": \"P10025\",\n  \"name\": \"Rahul Sharma\",\n  \"dob\": \"1998-05-15\",\n  \"gender\": \"M\",\n  \"mobile\": \"9999999999\",\n  \"aadhaarNumber\": \"123456789012\",\n  \"consent\": true\n}"
+              "raw": "{\n  \"patientId\": \"06\",\n  \"aadhaarNumber\": \"000000000000\",\n  \"mobile\": \"9999999999\"\n}"
             },
             "url": {
               "raw": "http://localhost:8000/api/abdm/patients/register",
@@ -315,7 +315,7 @@
                 "register"
               ]
             },
-            "description": "Step 1: Hit Send. Check response for 'transactionId' and 'status': 'OTP_PENDING'. Copy the transactionId for Step 2."
+            "description": "Step 1: Hit Send. Generates Aadhaar OTP via ABDM. 'name' is optional. Check response for 'transactionId' and 'status': 'OTP_PENDING'."
           }
         },
         {
@@ -330,7 +330,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"patientId\": \"P10025\",\n  \"transactionId\": \"PASTE_TRANSACTION_ID_FROM_API_1\",\n  \"otp\": \"123456\"\n}"
+              "raw": "{\n  \"patientId\": \"06\",\n  \"otp\": \"123456\"\n}"
             },
             "url": {
               "raw": "http://localhost:8000/api/abdm/patients/verify-otp",
@@ -346,7 +346,7 @@
                 "verify-otp"
               ]
             },
-            "description": "Step 2: Paste the transactionId from API 1 and enter patient OTP. Check response for 'status': 'ABHA_CREATED', masked 'abhaNumber', and 'abhaAddress'."
+            "description": "Step 2: Enter OTP received by patient. Note: 'transactionId' is completely OPTIONAL — Python backend automatically looks up the active transactionId from Step 1."
           }
         },
         {
@@ -577,7 +577,7 @@
       "name": "Flow 3: Care Context Linking (API 8)",
       "item": [
         {
-          "name": "API 8: Register Care Context",
+          "name": "API 8: Register Care Context (1-Click Complete Linking)",
           "request": {
             "method": "POST",
             "header": [
@@ -588,7 +588,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"patientId\": \"P10025\",\n  \"abhaAddress\": \"thakurrohan2@sbx\",\n  \"patientReferenceNumber\": \"PRODOC-P10025\",\n  \"careContexts\": [\n    {\n      \"referenceNumber\": \"OPD-2026-00125\",\n      \"display\": \"OPD Consultation - 2026-11-04\"\n    }\n  ]\n}"
+              "raw": "{\n  \"patientId\": \"145\",\n  \"abhaAddress\": \"patient@sbx\",\n  \"patientReferenceNumber\": \"PRODOC-145\",\n  \"name\": \"Sample Patient\",\n  \"yearOfBirth\": 2008,\n  \"hiType\": \"OPConsultation\",\n  \"careContexts\": [\n    {\n      \"referenceNumber\": \"OPD-2026-00145\",\n      \"display\": \"OPD Consultation - 2026-11-26\",\n      \"hiType\": \"OPConsultation\"\n    }\n  ]\n}"
             },
             "url": {
               "raw": "http://localhost:8000/api/abdm/hip/care-context/register",
@@ -607,6 +607,238 @@
             },
             "description": "API 8: Single call that resolves token, sends link/carecontext to ABDM, and returns ABDM webhook completion response."
           }
+        },
+        {
+          "name": "API 8: Register 10-Medicine Prescription (Rohan)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"patientId\": \"13\",\n  \"abhaAddress\": \"patient@sbx\",\n  \"patientReferenceNumber\": \"13\",\n  \"name\": \"Sample Patient\",\n  \"yearOfBirth\": 2008,\n  \"hiType\": \"Prescription\",\n  \"careContexts\": [\n    {\n      \"referenceNumber\": \"RX-13-1001\",\n      \"display\": \"OPD Prescription - Dr. Verma (10 Medicines)\",\n      \"hiType\": \"Prescription\",\n      \"clinicalData\": {\n        \"doctor\": \"Dr. S. K. Verma (MD, General Medicine)\",\n        \"hospital\": \"Your Healthcare Facility\",\n        \"prescriptionDate\": \"2026-11-27\",\n        \"diagnosis\": \"Acute Bronchitis & Viral Fever with Dyspepsia\",\n        \"medicines\": [\n          {\n            \"srNo\": 1,\n            \"name\": \"Tab Paracetamol 650mg\",\n            \"dosage\": \"1 Tab\",\n            \"frequency\": \"TDS (Three times a day)\",\n            \"duration\": \"5 days\",\n            \"timing\": \"After meals\",\n            \"indication\": \"Fever & Body pain\"\n          },\n          {\n            \"srNo\": 2,\n            \"name\": \"Tab Augmentin 625 Duo (Amoxicillin + Clavulanic Acid)\",\n            \"dosage\": \"1 Tab\",\n            \"frequency\": \"BD (Twice a day)\",\n            \"duration\": \"5 days\",\n            \"timing\": \"After meals\",\n            \"indication\": \"Antibiotic\"\n          },\n          {\n            \"srNo\": 3,\n            \"name\": \"Tab Pan 40 (Pantoprazole 40mg)\",\n            \"dosage\": \"1 Tab\",\n            \"frequency\": \"OD (Once daily)\",\n            \"duration\": \"7 days\",\n            \"timing\": \"Empty stomach morning\",\n            \"indication\": \"Gastric protection\"\n          },\n          {\n            \"srNo\": 4,\n            \"name\": \"Tab Montair-LC (Montelukast 10mg + Levocetirizine 5mg)\",\n            \"dosage\": \"1 Tab\",\n            \"frequency\": \"OD (Once daily)\",\n            \"duration\": \"7 days\",\n            \"timing\": \"Bedtime\",\n            \"indication\": \"Allergy & Bronchospasm\"\n          },\n          {\n            \"srNo\": 5,\n            \"name\": \"Syp Ascoril D Plus (100ml)\",\n            \"dosage\": \"10 ml\",\n            \"frequency\": \"TDS (Three times a day)\",\n            \"duration\": \"5 days\",\n            \"timing\": \"After meals\",\n            \"indication\": \"Dry cough\"\n          },\n          {\n            \"srNo\": 6,\n            \"name\": \"Tab Limcee 500mg (Vitamin C)\",\n            \"dosage\": \"1 Tab\",\n            \"frequency\": \"OD (Once daily)\",\n            \"duration\": \"15 days\",\n            \"timing\": \"Chewable after lunch\",\n            \"indication\": \"Immunity support\"\n          },\n          {\n            \"srNo\": 7,\n            \"name\": \"Cap Becosules Z (B-Complex + Zinc)\",\n            \"dosage\": \"1 Cap\",\n            \"frequency\": \"OD (Once daily)\",\n            \"duration\": \"15 days\",\n            \"timing\": \"After breakfast\",\n            \"indication\": \"Multivitamin\"\n          },\n          {\n            \"srNo\": 8,\n            \"name\": \"Tab Meftal-Spas (Mefenamic Acid + Dicyclomine)\",\n            \"dosage\": \"1 Tab\",\n            \"frequency\": \"SOS (As needed)\",\n            \"duration\": \"3 days\",\n            \"timing\": \"After food\",\n            \"indication\": \"Severe abdominal pain\"\n          },\n          {\n            \"srNo\": 9,\n            \"name\": \"Tab Allegra 120mg (Fexofenadine)\",\n            \"dosage\": \"1 Tab\",\n            \"frequency\": \"OD (Once daily)\",\n            \"duration\": \"5 days\",\n            \"timing\": \"Evening\",\n            \"indication\": \"Antihistamine / Rhinitis\"\n          },\n          {\n            \"srNo\": 10,\n            \"name\": \"Electral ORS Sachet (21.8g)\",\n            \"dosage\": \"1 Sachet\",\n            \"frequency\": \"Throughout day\",\n            \"duration\": \"3 days\",\n            \"timing\": \"Mixed in 1L water\",\n            \"indication\": \"Electrolyte rehydration\"\n          }\n        ]\n      }\n    }\n  ]\n}"
+            },
+            "url": {
+              "raw": "http://localhost:8000/api/abdm/hip/care-context/register",
+              "protocol": "http",
+              "host": [
+                "localhost"
+              ],
+              "port": "8000",
+              "path": [
+                "api",
+                "abdm",
+                "hip",
+                "care-context",
+                "register"
+              ]
+            },
+            "description": "Links a full 10-medicine prescription care context to Sample Patient (patient@sbx) with complete clinical dosage details."
+          },
+          "response": []
+        },
+        {
+          "name": "API 9: (Optional) Get Care Context Linking Status (POST)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"transactionId\": \"TXN-CC-FB507167\",\n  \"patientId\": \"145\"\n}"
+            },
+            "url": {
+              "raw": "http://localhost:8000/api/abdm/hip/care-context/status",
+              "protocol": "http",
+              "host": [
+                "localhost"
+              ],
+              "port": "8000",
+              "path": [
+                "api",
+                "abdm",
+                "hip",
+                "care-context",
+                "status"
+              ]
+            }
+          }
+        },
+        {
+          "name": "API 10: List Patient Care Contexts (POST)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"patientId\": \"145\"\n}"
+            },
+            "url": {
+              "raw": "http://localhost:8000/api/abdm/patients/care-contexts",
+              "protocol": "http",
+              "host": [
+                "localhost"
+              ],
+              "port": "8000",
+              "path": [
+                "api",
+                "abdm",
+                "patients",
+                "care-contexts"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "M2: User-Initiated Linking & SMS Notify (Vasa Cases 601-607)",
+      "description": "Vasa Certification M2 Mandatory Flows:\n- USER_INIT_LINK_603 / 606: Discover care contexts\n- USER_INIT_LINK_604 / 605: Link care context on init\n- USER_INIT_LINK_607: Link care context on confirm\n- HIP_INIT_NOTIFY_HIECM: Deep Link SMS Notification",
+      "item": [
+        {
+          "name": "User-Init 1: Discover Patient Care Contexts",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"requestId\": \"{{$guid}}\",\n  \"timestamp\": \"2026-11-26T10:00:00.000Z\",\n  \"transactionId\": \"{{$guid}}\",\n  \"patient\": {\n    \"id\": \"patient@sbx\",\n    \"verifiedIdentifiers\": [\n      {\n        \"type\": \"MOBILE\",\n        \"value\": \"+91-9999999999\"\n      }\n    ],\n    \"unverifiedIdentifiers\": [],\n    \"name\": \"Sample Patient\",\n    \"gender\": \"M\",\n    \"yearOfBirth\": 2008\n  }\n}"
+            },
+            "url": {
+              "raw": "http://localhost:8000/api/abdm/hip/patient/care-context/discover",
+              "protocol": "http",
+              "host": [
+                "localhost"
+              ],
+              "port": "8000",
+              "path": [
+                "api",
+                "abdm",
+                "hip",
+                "patient",
+                "care-context",
+                "discover"
+              ]
+            },
+            "description": "Vasa Case USER_INIT_LINK_603 / 606: ABDM Gateway discovers patient records by mobile/ABHA. HIP auto-returns unlinked care contexts and answers /on-discover."
+          }
+        },
+        {
+          "name": "User-Init 2: Link Care Context Init",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"requestId\": \"{{$guid}}\",\n  \"timestamp\": \"2026-11-26T10:00:00.000Z\",\n  \"transactionId\": \"{{$guid}}\",\n  \"patient\": {\n    \"referenceNumber\": \"145\",\n    \"careContexts\": [\n      {\n        \"referenceNumber\": \"OPD-2026-00145\"\n      }\n    ]\n  }\n}"
+            },
+            "url": {
+              "raw": "http://localhost:8000/api/abdm/hip/link/care-context/init",
+              "protocol": "http",
+              "host": [
+                "localhost"
+              ],
+              "port": "8000",
+              "path": [
+                "api",
+                "abdm",
+                "hip",
+                "link",
+                "care-context",
+                "init"
+              ]
+            },
+            "description": "Vasa Case USER_INIT_LINK_604 / 605: Gateway initiates linking. HIP generates link reference and answers /on-init."
+          }
+        },
+        {
+          "name": "User-Init 3: Link Care Context Confirm",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"requestId\": \"{{$guid}}\",\n  \"timestamp\": \"2026-11-26T10:00:00.000Z\",\n  \"confirmation\": {\n    \"linkRefNumber\": \"{{$guid}}\",\n    \"token\": \"123456\"\n  }\n}"
+            },
+            "url": {
+              "raw": "http://localhost:8000/api/abdm/hip/link/care-context/confirm",
+              "protocol": "http",
+              "host": [
+                "localhost"
+              ],
+              "port": "8000",
+              "path": [
+                "api",
+                "abdm",
+                "hip",
+                "link",
+                "care-context",
+                "confirm"
+              ]
+            },
+            "description": "Vasa Case USER_INIT_LINK_607: Patient enters OTP. Gateway confirms. HIP marks contexts LINKED and answers /on-confirm."
+          }
+        },
+        {
+          "name": "M2 SMS: Deep Link SMS Notify",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"phoneNo\": \"9999999999\",\n  \"hipId\": \"<HIP_ID>\",\n  \"hipName\": \"Your Healthcare Facility\"\n}"
+            },
+            "url": {
+              "raw": "http://localhost:8000/api/abdm/hip/sms/notify",
+              "protocol": "http",
+              "host": [
+                "localhost"
+              ],
+              "port": "8000",
+              "path": [
+                "api",
+                "abdm",
+                "hip",
+                "sms",
+                "notify"
+              ]
+            },
+            "description": "Vasa Case HIP_INIT_NOTIFY_HIECM: Sends SMS notification with deep link to patient's mobile."
+          }
         }
       ]
     },
@@ -615,20 +847,19 @@
       "description": "Direct integration for ProDoc frmRegisterABHAPatient.aspx / clsABHA.vb to request OTP, verify OTP and map ABHA to an existing patient.",
       "item": [
         {
-          "name": "1. Send OTP (btnSendOTP) - by ABHA Address or Mobile",
+          "name": "1. Send OTP (Verify via ABHA Number - Using ABHA OTP)",
           "event": [
             {
               "listen": "test",
               "script": {
+                "type": "text/javascript",
                 "exec": [
-                  "var res = pm.response.json();",
-                  "if (res.transactionId) {",
-                  "    pm.environment.set(\"abha_otp_txn_id\", res.transactionId);",
-                  "    pm.collectionVariables.set(\"abha_otp_txn_id\", res.transactionId);",
-                  "    console.log(\"Saved abha_otp_txn_id:\", res.transactionId);",
+                  "var jsonData = pm.response.json();",
+                  "if (jsonData.transactionId || jsonData.txnId) {",
+                  "    pm.environment.set(\"txnId\", jsonData.transactionId || jsonData.txnId);",
+                  "    pm.collectionVariables.set(\"txnId\", jsonData.transactionId || jsonData.txnId);",
                   "}"
-                ],
-                "type": "text/javascript"
+                ]
               }
             }
           ],
@@ -642,7 +873,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"ABHAAddress\": \"thakurrohan2@sbx\",\n  \"patientId\": \"1\"\n}"
+              "raw": "{\n  \"abhaNumber\": \"91-0000-0000-0001\",\n  \"patientId\": \"1\"\n}"
             },
             "url": {
               "raw": "http://localhost:8000/api/abdm/register-patient/send-otp",
@@ -658,11 +889,11 @@
                 "send-otp"
               ]
             },
-            "description": "Hits ABDM POST /profile/login/request/otp. Accepts abhaAddress (e.g. thakurrohan2@sbx) or mobile (e.g. 8779441274). Python encrypts with ABDM public key and returns transactionId."
+            "description": "Hits ABDM POST /profile/login/request/otp. Accepts abhaAddress (e.g. patient@sbx) or mobile (e.g. 9999999999). Python encrypts with ABDM public key and returns transactionId."
           }
         },
         {
-          "name": "2. Verify OTP (btnVerifyOTP) - Returns Profile with Real Card DOB",
+          "name": "2. Verify OTP (Auto-fetches Profile via X-token & Saves to MySQL)",
           "event": [
             {
               "listen": "test",
@@ -689,7 +920,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"ABHAAddress\": \"thakurrohan2@sbx\",\n  \"otp\": \"001689\",\n  \"patientId\": \"1\"\n}"
+              "raw": "{\n  \"patientId\": \"1\",\n  \"otp\": \"184500\"\n}"
             },
             "url": {
               "raw": "http://localhost:8000/api/abdm/register-patient/verify-otp",
@@ -720,7 +951,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"ABHANumber\": \"91372762677683\",\n  \"patientId\": \"1\"\n}"
+              "raw": "{\n  \"ABHANumber\": \"91000000000001\",\n  \"patientId\": \"1\"\n}"
             },
             "url": {
               "raw": "http://localhost:8000/api/abdm/register-patient/verify-user",
@@ -788,7 +1019,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"patientId\": \"1\",\n  \"regNo\": \"1\",\n  \"ABHANumber\": \"91372762677683\",\n  \"ABHAAddress\": \"thakurrohan2@sbx\",\n  \"firstName\": \"Rahul\",\n  \"middleName\": \"Arun\",\n  \"lastName\": \"Kumar\"\n}"
+              "raw": "{\n  \"patientId\": \"1\",\n  \"regNo\": \"1\",\n  \"ABHANumber\": \"91000000000001\",\n  \"ABHAAddress\": \"patient@sbx\",\n  \"firstName\": \"Rahul\",\n  \"middleName\": \"Arun\",\n  \"lastName\": \"Kumar\"\n}"
             },
             "url": {
               "raw": "http://localhost:8000/api/abdm/register-patient/link",
@@ -805,6 +1036,408 @@
               ]
             },
             "description": "Links verified ABHA account with patientId / regNo in hospital database and persists to disk cache."
+          }
+        }
+      ]
+    },
+    {
+      "name": "M3: HIU Health Records & Consent (APIs 11 to 16)",
+      "item": [
+        {
+          "name": "API 11: Initiate Consent Request (POST)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"patientId\": \"145\",\n  \"patientAbhaAddress\": \"patient@sbx\",\n  \"purpose\": \"CAREMGT\",\n  \"hiTypes\": [\n    \"OPConsultation\",\n    \"DiagnosticReport\",\n    \"Prescription\"\n  ],\n  \"fromDate\": \"2024-01-01T00:00:00.000Z\",\n  \"toDate\": \"2026-11-25T23:59:59.000Z\"\n}"
+            },
+            "url": {
+              "raw": "http://localhost:8000/api/abdm/hiu/consent/init",
+              "protocol": "http",
+              "host": [
+                "localhost"
+              ],
+              "port": "8000",
+              "path": [
+                "api",
+                "abdm",
+                "hiu",
+                "consent",
+                "init"
+              ]
+            },
+            "description": "ProDoc API 11: Initiate Consent Request (M3 HIU).\nSupports BOTH formats:\n1. Clean flat JSON format (patientId, patientAbhaAddress, purpose='CAREMGT', hiTypes, fromDate, toDate)\n2. Official NHA ABDM Gateway nested JSON format with {\"consent\": {...}}"
+          }
+        },
+        {
+          "name": "API 12: Get Consent Request Status (POST)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"patientId\": \"145\",\n  \"consentRequestId\": \"\"\n}"
+            },
+            "url": {
+              "raw": "http://localhost:8000/api/abdm/hiu/consent/status",
+              "protocol": "http",
+              "host": [
+                "localhost"
+              ],
+              "port": "8000",
+              "path": [
+                "api",
+                "abdm",
+                "hiu",
+                "consent",
+                "status"
+              ]
+            }
+          }
+        },
+        {
+          "name": "API 13: Get Consent Artefact (POST)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"patientId\": \"145\",\n  \"consentArtefactId\": \"\"\n}"
+            },
+            "url": {
+              "raw": "http://localhost:8000/api/abdm/hiu/consent/artefact",
+              "protocol": "http",
+              "host": [
+                "localhost"
+              ],
+              "port": "8000",
+              "path": [
+                "api",
+                "abdm",
+                "hiu",
+                "consent",
+                "artefact"
+              ]
+            }
+          }
+        },
+        {
+          "name": "API 14: Request Health Information (POST)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"patientId\": \"145\",\n  \"consentArtefactId\": \"\",\n  \"hiTypes\": [\n    \"OPConsultation\",\n    \"DiagnosticReport\",\n    \"Prescription\"\n  ],\n  \"dateRange\": {\n    \"from\": \"2026-10-01T00:00:00.000Z\",\n    \"to\": \"2026-11-24T10:00:00.000Z\"\n  },\n  \"dataPushUrl\": \"http://localhost:8000/api/abdm/hiu/data/push\"\n}"
+            },
+            "url": {
+              "raw": "http://localhost:8000/api/abdm/hiu/health-information/request",
+              "protocol": "http",
+              "host": [
+                "localhost"
+              ],
+              "port": "8000",
+              "path": [
+                "api",
+                "abdm",
+                "hiu",
+                "health-information",
+                "request"
+              ]
+            }
+          }
+        },
+        {
+          "name": "API 14.2: Calling Data push URL (Direct HIU Receiver / NHA Format)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"pageNumber\": 0,\n  \"pageCount\": 1,\n  \"transactionId\": \"<TRANSFER_TXN_UUID>\",\n  \"entries\": [\n    {\n      \"content\": \"<JWT_TOKEN>\",\n      \"media\": \"application/fhir+json\",\n      \"checksum\": \"\",\n      \"careContextReference\": \"OPD-101\"\n    }\n  ],\n  \"keyMaterial\": {\n    \"cryptoAlg\": \"ECDH\",\n    \"curve\": \"Curve25519\",\n    \"dhPublicKey\": {\n      \"expiry\": \"2026-11-25T10:00:00.000Z\",\n      \"parameters\": \"Curve25519/32byte random key\",\n      \"keyValue\": \"\"\n    },\n    \"nonce\": \"\"\n  },\n  \"patientId\": \"145\"\n}"
+            },
+            "url": {
+              "raw": "http://localhost:8000/api/abdm/hiu/data/push",
+              "protocol": "http",
+              "host": [
+                "localhost"
+              ],
+              "port": "8000",
+              "path": [
+                "api",
+                "abdm",
+                "hiu",
+                "data",
+                "push"
+              ]
+            },
+            "description": "Direct HIU receiver for Calling Data push URL (Image 8 matching NHA collection). Strictly requires a valid transactionId matching an existing HI transfer record (no patientId fallback)."
+          }
+        },
+        {
+          "name": "API 15: Get Health Information Transfer Status (POST)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"patientId\": \"145\",\n  \"transactionId\": \"\"\n}"
+            },
+            "url": {
+              "raw": "http://localhost:8000/api/abdm/hiu/health-information/status",
+              "protocol": "http",
+              "host": [
+                "localhost"
+              ],
+              "port": "8000",
+              "path": [
+                "api",
+                "abdm",
+                "hiu",
+                "health-information",
+                "status"
+              ]
+            }
+          }
+        },
+        {
+          "name": "API 16: List Received Health Records (POST)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"patientId\": \"145\",\n  \"dateFrom\": \"2026-10-01\",\n  \"dateTo\": \"2026-11-24\",\n  \"hiType\": \"DiagnosticReport\"\n}"
+            },
+            "url": {
+              "raw": "http://localhost:8000/api/abdm/hiu/patients/records",
+              "protocol": "http",
+              "host": [
+                "localhost"
+              ],
+              "port": "8000",
+              "path": [
+                "api",
+                "abdm",
+                "hiu",
+                "patients",
+                "records"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "HIP: Health Information Data Transfer (M2 / M3 HIP Flow)",
+      "description": "Official ABDM HIP Data Transfer Flow matching NHA Documentation & Test Workbook:\n1. Consent HIP on notify\n2. HIP Health Information Response\n3. Calling Data push URL (Fidelius Encrypted FHIR)\n4. HIP Data Flow Notification Request\n5. Execute Full HIP Data Transfer (1-Click Demo Runner)",
+      "item": [
+        {
+          "name": "Consent HIP on notify",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"patientId\": \"145\",\n  \"consentId\": \"{{consentRequestId}}\",\n  \"acknowledgement\": {\n    \"status\": \"OK\",\n    \"consentId\": \"{{consentRequestId}}\"\n  },\n  \"response\": {\n    \"requestId\": \"{{requestId}}\"\n  }\n}"
+            },
+            "url": {
+              "raw": "http://localhost:8000/api/abdm/hip/consent/on-notify",
+              "protocol": "http",
+              "host": [
+                "localhost"
+              ],
+              "port": "8000",
+              "path": [
+                "api",
+                "abdm",
+                "hip",
+                "consent",
+                "on-notify"
+              ]
+            },
+            "description": "Official ABDM HIP Flow: Acknowledges consent notification from Gateway. Status updates to GRANTED."
+          }
+        },
+        {
+          "name": "HIP Health Information Response",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"patientId\": \"145\",\n  \"transactionId\": \"{{transactionId}}\",\n  \"hiRequest\": {\n    \"transactionId\": \"{{transactionId}}\",\n    \"sessionStatus\": \"ACKNOWLEDGED\"\n  },\n  \"response\": {\n    \"requestId\": \"{{requestId}}\"\n  }\n}"
+            },
+            "url": {
+              "raw": "http://localhost:8000/api/abdm/hip/health-information/on-request",
+              "protocol": "http",
+              "host": [
+                "localhost"
+              ],
+              "port": "8000",
+              "path": [
+                "api",
+                "abdm",
+                "hip",
+                "health-information",
+                "on-request"
+              ]
+            },
+            "description": "Official ABDM HIP Flow: Acknowledges data request with sessionStatus: ACKNOWLEDGED."
+          }
+        },
+        {
+          "name": "Calling Data push URL",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "var jsonData = pm.response.json();",
+                  "if (jsonData.transactionId) { pm.collectionVariables.set('transactionId', jsonData.transactionId); }"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"patientId\": \"145\",\n  \"transactionId\": \"{{transactionId}}\",\n  \"dataPushUrl\": \"http://localhost:8000/api/abdm/hiu/data/push\"\n}"
+            },
+            "url": {
+              "raw": "http://localhost:8000/api/abdm/hip/data/push-send",
+              "protocol": "http",
+              "host": [
+                "localhost"
+              ],
+              "port": "8000",
+              "path": [
+                "api",
+                "abdm",
+                "hip",
+                "data",
+                "push-send"
+              ]
+            },
+            "description": "Official ABDM HIP Flow: Encrypts clinical records (CBC, OPD Notes, Prescription) via Fidelius Curve25519 ECDH + AES-GCM and pushes directly to HIU dataPushUrl."
+          }
+        },
+        {
+          "name": "HIP Data Flow Notification Request",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"patientId\": \"145\",\n  \"consentId\": \"{{consentRequestId}}\",\n  \"transactionId\": \"{{transactionId}}\",\n  \"notification\": {\n    \"consentId\": \"{{consentRequestId}}\",\n    \"transactionId\": \"{{transactionId}}\",\n    \"doneAt\": \"2026-11-25T14:58:26.000Z\",\n    \"notifier\": {\n      \"type\": \"HIP\",\n      \"id\": \"<HIP_ID>\"\n    },\n    \"statusNotification\": {\n      \"sessionStatus\": \"TRANSFERRED\"\n    },\n    \"statusResponses\": [\n      {\n        \"careContextReference\": \"OPD-100\",\n        \"hiStatus\": \"DELIVERED\"\n      }\n    ]\n  }\n}"
+            },
+            "url": {
+              "raw": "http://localhost:8000/api/abdm/hip/health-information/notify",
+              "protocol": "http",
+              "host": [
+                "localhost"
+              ],
+              "port": "8000",
+              "path": [
+                "api",
+                "abdm",
+                "hip",
+                "health-information",
+                "notify"
+              ]
+            },
+            "description": "Official ABDM HIP Flow: Notifies ABDM Gateway that data has been transferred with status TRANSFERRED / DELIVERED."
+          }
+        },
+        {
+          "name": "Execute Full HIP Data Transfer (1-Click Demo Runner)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"patientId\": \"145\",\n  \"transactionId\": \"{{transactionId}}\",\n  \"dataPushUrl\": \"http://localhost:8000/api/abdm/hiu/data/push\"\n}"
+            },
+            "url": {
+              "raw": "http://localhost:8000/api/abdm/hip/data-transfer/send",
+              "protocol": "http",
+              "host": [
+                "localhost"
+              ],
+              "port": "8000",
+              "path": [
+                "api",
+                "abdm",
+                "hip",
+                "data-transfer",
+                "send"
+              ]
+            },
+            "description": "1-Click Demo Runner: Packages clinical records, performs Fidelius encryption, pushes to HIU dataPushUrl, and saves in MySQL."
           }
         }
       ]
