@@ -20,7 +20,6 @@ from fastapi import HTTPException
 import abdm_constants as C
 import config
 from store import (
-    FLOW_STEP_ORDER,
     claim_consent_flow_lock,
     extract_error_details,
     find_m1_otp_session,

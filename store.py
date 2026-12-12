@@ -2722,11 +2722,6 @@ m1_linked_patients: dict[str, dict] = _load_m1_linked()
 m1_patient_profiles: dict[str, dict] = _load_m1_profiles()
 
 
-def now_iso() -> str:
-    """Return UTC timestamp in ABDM ISO-8601 millisecond format."""
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
-
-
 def hit_breakpoint(bp_id: str, title: str, **context: Any) -> None:
     """Log demo breakpoint in terminal and optionally pause in pdb."""
     summary = ", ".join(f"{k}={v}" for k, v in context.items())

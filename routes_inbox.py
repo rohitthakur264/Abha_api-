@@ -7,6 +7,7 @@ from fastapi.responses import HTMLResponse
 
 import abdm_constants as C
 import config
+from abdm_client import is_loopback_url
 from store import (
     extract_error_details,
     get_dashboard_min_log_id,
@@ -232,7 +233,6 @@ async def get_notifications_inbox():
 
                 # Strict Action determination (Q1):
                 # - VIEW only when HIU health info has arrived (COMPLETED or transfer COMPLETED on HIU/BOTH)
-                # - PROCESS only when our HIP actually received HIP consent notify (HIP_CONSENT:<cid> session exists or Direction is HIP/BOTH)
                 matched_hip_sess = None
                 for aid in arts:
                     if str(aid) in hip_consent_sessions:
@@ -240,12 +240,6 @@ async def get_notifications_inbox():
                         break
                 if not matched_hip_sess and crid in hip_consent_sessions:
                     matched_hip_sess = hip_consent_sessions[crid]
-                sess_hip_id = str((matched_hip_sess or {}).get("hipId") or "").strip()
-                has_hip_notify = (
-                    direction in ("HIP", "BOTH")
-                    or (matched_hip_sess is not None and (not sess_hip_id or sess_hip_id == config.HIP_ID))
-                )
-
                 has_ready_push_url = bool(linked_tx and str(linked_tx.get("DataPushUrl") or "").strip())
                 # Treat legacy Direction='BOTH' safely as 'HIU' (Change 3: never show HIP Process on HIU/BOTH)
                 row_action = None
@@ -394,7 +388,7 @@ async def get_notifications_inbox():
                     fb_src, fb_code, fb_msg = _lookup_log_error_for_id(cur, r["TransactionId"], r.get("RequestId") or "")
                     if fb_msg:
                         err_src, err_code, err_msg = fb_src, fb_code, fb_msg
-                    elif is_pending and "localhost" in push_url:
+                    elif is_pending and is_loopback_url(push_url):
                         err_src = "TECHNICAL_ERROR"
                         err_code = "LOCAL_ONLY_PUSH_URL"
                         err_msg = f"dataPushUrl was local ({push_url}); request was not sent to ABDM Gateway"
@@ -1569,7 +1563,7 @@ async function runResumeHiuAction(consentRequestId, patientId, rowId){
     const data = await res.json();
     if(data && data.alreadyRunning){
       alreadyRunningIds.add(rowId);
-      setTimeout(() => { alreadyRunningIds.delete(rowId); refreshData(true); }, 5000);
+      setTimeout(() => { alreadyRunningIds.delete(rowId); refreshData(true); }, __INBOX_REFRESH_MS__);
       return;
     }
     alreadyRunningIds.delete(rowId);
@@ -1598,7 +1592,7 @@ async function runProcessAction(consentRequestId, consentId, patientId, transact
     const data = await res.json();
     if(data && data.alreadyRunning){
       alreadyRunningIds.add(rowId);
-      setTimeout(() => { alreadyRunningIds.delete(rowId); refreshData(true); }, 5000);
+      setTimeout(() => { alreadyRunningIds.delete(rowId); refreshData(true); }, __INBOX_REFRESH_MS__);
       return;
     }
     alreadyRunningIds.delete(rowId);

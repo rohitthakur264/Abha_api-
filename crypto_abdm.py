@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
-import httpx
+from fastapi import HTTPException
 from cryptography import x509
 from cryptography.hazmat.backends import default_backend
 from cryptography.hazmat.primitives import hashes
@@ -14,7 +14,7 @@ from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from cryptography.hazmat.primitives.serialization import load_pem_public_key, load_der_public_key
 
 import config
-from abdm_client import get_access_token
+from abdm_client import abdm_http_request, build_httpx_client
 
 log = logging.getLogger("abdm-crypto")
 
@@ -23,7 +23,6 @@ _key_source: str = "NOT_LOADED"
 
 
 def get_key_source() -> str:
-    global _key_source
     return _key_source
 
 
@@ -137,16 +136,14 @@ async def get_abdm_public_key():
         else:
             log.warning("[CRYPTO] Failed parsing ABDM_PUBLIC_CERT_PEM")
 
-    # 2. Try ABHA public certificate endpoint with valid UUID & Bearer token
+    # 2. Try ABHA public certificate endpoint with valid UUID & Bearer token (auto-regenerates token on 401)
     try:
-        token = await get_access_token()
-        headers = {
-            "REQUEST-ID": str(uuid.uuid4()),
-            "TIMESTAMP": _now_iso(),
-            "Authorization": f"Bearer {token}",
-        }
-        async with httpx.AsyncClient(timeout=min(config.HTTP_TIMEOUT, 8.0)) as client:
-            r = await client.get(config.ABHA_CERT_URL, headers=headers)
+        r = await abdm_http_request(
+            "GET",
+            config.ABHA_CERT_URL,
+            headers_builder=lambda: {"REQUEST-ID": str(uuid.uuid4()), "TIMESTAMP": _now_iso()},
+            timeout=min(config.HTTP_TIMEOUT, 8.0),
+        )
         if r.status_code == 200:
             raw = r.text.strip()
             if raw.startswith("{"):
@@ -168,16 +165,16 @@ async def get_abdm_public_key():
     except Exception as exc:
         log.warning("[CRYPTO] Error contacting ABHA Cert URL (%s): %s", config.ABHA_CERT_URL, exc)
 
-    # 3. Try ABDM Gateway certs endpoint (https://dev.abdm.gov.in/api/hiecm/gateway/v3/certs)
-    gateway_certs_url = getattr(config, "ABDM_GATEWAY_CERTS_URL", "https://dev.abdm.gov.in/api/hiecm/gateway/v3/certs")
-    cm_id = getattr(config, "ABDM_CM_ID", getattr(config, "CM_ID", "sbx"))
+    # 3. Try ABDM Gateway certs endpoint
+    gateway_certs_url = config.ABDM_GATEWAY_CERTS_URL
+    cm_id = config.CM_ID
     try:
         headers = {
             "REQUEST-ID": str(uuid.uuid4()),
             "TIMESTAMP": _now_iso(),
             "X-CM-ID": cm_id,
         }
-        async with httpx.AsyncClient(timeout=min(config.HTTP_TIMEOUT, 8.0)) as client:
+        async with build_httpx_client(min(config.HTTP_TIMEOUT, 8.0), url=gateway_certs_url) as client:
             r = await client.get(gateway_certs_url, headers=headers)
         if r.status_code == 200:
             data = r.json()
@@ -190,12 +187,12 @@ async def get_abdm_public_key():
     except Exception as exc:
         log.warning("[CRYPTO] Error contacting ABDM Gateway certs URL: %s", exc)
 
-    # 4. Fallback default RSA key for robust local demo / offline operation
-    log.warning("[CRYPTO] Could not fetch live certificate from ABDM. Generating fallback RSA 2048 key so service remains 100% operational.")
-    fallback_private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    _cached_public_key = fallback_private_key.public_key()
-    _key_source = "LOCAL_FALLBACK (Generated RSA key - ABDM will not be able to decrypt this)"
-    return _cached_public_key
+    # 4. Fail closed instead of generating a fake RSA key ABDM cannot decrypt
+    _key_source = "UNAVAILABLE"
+    raise HTTPException(
+        status_code=502,
+        detail="Unable to fetch ABDM public certificate from ABDM_PUBLIC_CERT_PEM, ABHA_CERT_URL, or ABDM_GATEWAY_CERTS_URL.",
+    )
 
 
 async def encrypt_abdm(plain_text: str) -> str:

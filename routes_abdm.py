@@ -3,7 +3,6 @@ import json
 import re
 import time
 import uuid
-import httpx
 from datetime import datetime, timezone, timedelta
 from typing import Any
 
@@ -17,7 +16,6 @@ import config
 from fhir_builder import build_abdm_fhir_bundle
 from abdm_client import (
     GLOBAL_ACCESS_TOKEN,
-    GLOBAL_ACCESS_TOKEN_EXPIRY,
     abdm_http_request,
     build_httpx_client,
     detect_active_ngrok_url,
@@ -46,7 +44,6 @@ from store import (
     load_all_m1_linked,
     log,
     m1_linked_patients,
-    m1_patient_profiles,
     now_iso,
     promote_temp_patient_id,
     record_hiu_data_received_on_consent,
@@ -62,7 +59,6 @@ from store import (
     sent_requests,
     to_patient_id_num,
     update_consent_flow_state,
-    update_consent_status,
     update_health_information_transfer_status,
     upsert_hip_consent_row,
 )
@@ -70,7 +66,6 @@ from webhook_reader import (
     handle_webhook_callback,
     on_message_received,
     open_webhook,
-    open_webhook_listener,
     poll_webhook_site,
     process_callback,
     wait_for_callback,
@@ -786,7 +781,7 @@ async def inspect_global_session(force_refresh: bool = False):
     Inspect or refresh the global session accessToken used across all calls.
     If expired, a fresh accessToken is automatically generated from ABDM.
     """
-    token = await get_access_token(force_refresh=force_refresh)
+    await get_access_token(force_refresh=force_refresh)
     status_info = get_global_session_status()
     return {
         "success": True,
@@ -3128,7 +3123,6 @@ async def post_received_health_records(req: ListHealthRecordsQuery):
         )
 
     # 1. Look up health transfer status
-    from store import get_health_information_transfer, get_health_records
     tx_data = None
     if tid:
         tx_data = get_health_information_transfer(tid)
@@ -5080,9 +5074,7 @@ async def handle_patient_profile_share(request: Request):
 @router.get("/api/abdm/crypto/debug", tags=["Debug"])
 async def debug_crypto_endpoints():
     import uuid
-    import httpx
     from datetime import datetime, timezone
-    from abdm_client import get_access_token
     import crypto_abdm
 
     now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
