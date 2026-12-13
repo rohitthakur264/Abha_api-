@@ -155,12 +155,20 @@ def _is_local_push_url(push_url: str, request: Request | None = None) -> bool:
     return any(b and "webhook.site" not in b.lower() and b in push_url for b in local_bases)
 
 
+_LAST_ACCESS_TOKEN_ERROR: str = ""
+
+
 async def _safe_access_token() -> str | None:
     """Fetch active ABDM bearer token or return None if unavailable (never returns a fake token)."""
+    global _LAST_ACCESS_TOKEN_ERROR
     try:
-        return await get_access_token()
+        tok = await get_access_token()
+        _LAST_ACCESS_TOKEN_ERROR = ""
+        return tok
     except Exception as exc:
-        log.warning("[ABDM AUTH] Could not fetch access token: %s", exc)
+        err_detail = str(getattr(exc, "detail", None) or exc)
+        _LAST_ACCESS_TOKEN_ERROR = err_detail
+        log.warning("[ABDM AUTH] Could not fetch access token: %s", err_detail)
         return GLOBAL_ACCESS_TOKEN or None
 
 
@@ -2488,7 +2496,7 @@ async def initiate_consent_request(req: InitiateConsentRequest):
             "Content-Type": "application/json",
         }
         try:
-            async with build_httpx_client(10.0, url=target_url) as client:
+            async with build_httpx_client(config.HTTP_TIMEOUT, url=target_url) as client:
                 abdm_payload = {
                     "consent": {
                         "purpose": p_dict,
@@ -2558,7 +2566,14 @@ async def initiate_consent_request(req: InitiateConsentRequest):
                 "message": f"Failed to reach ABDM Gateway for consent init: {exc}",
             }
     else:
-        save_consent_error(consent_req_id, "TECHNICAL_ERROR", "NO_SESSION_TOKEN", "ABDM Gateway accessToken unavailable", status="FAILED")
+        err_suffix = f" Cause: {_LAST_ACCESS_TOKEN_ERROR}" if _LAST_ACCESS_TOKEN_ERROR else ""
+        save_consent_error(
+            consent_req_id,
+            "TECHNICAL_ERROR",
+            "NO_SESSION_TOKEN",
+            f"ABDM Gateway accessToken unavailable{err_suffix}",
+            status="FAILED",
+        )
         return {
             "success": False,
             "status": "FAILED",
@@ -2566,7 +2581,7 @@ async def initiate_consent_request(req: InitiateConsentRequest):
             "patientId": to_patient_id_num(patient_id),
             "patientAbhaAddress": patient_abha,
             "consentRequestId": consent_req_id,
-            "message": "ABDM Gateway accessToken unavailable; consent request was not submitted.",
+            "message": f"ABDM Gateway accessToken unavailable; consent request was not submitted.{err_suffix}",
         }
 
     return {

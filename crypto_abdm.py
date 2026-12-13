@@ -6,6 +6,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
+import httpx
 from fastapi import HTTPException
 from cryptography import x509
 from cryptography.hazmat.backends import default_backend
@@ -14,7 +15,7 @@ from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from cryptography.hazmat.primitives.serialization import load_pem_public_key, load_der_public_key
 
 import config
-from abdm_client import abdm_http_request, build_httpx_client
+from abdm_client import abdm_http_request, build_httpx_client, format_proxy_error_detail
 
 log = logging.getLogger("abdm-crypto")
 
@@ -124,6 +125,8 @@ async def get_abdm_public_key():
     if _cached_public_key is not None:
         return _cached_public_key
 
+    errors: list[str] = []
+
     # 1. Check env config
     cert_pem = config.ABDM_PUBLIC_CERT_PEM.strip()
     if cert_pem:
@@ -135,6 +138,7 @@ async def get_abdm_public_key():
             return _cached_public_key
         else:
             log.warning("[CRYPTO] Failed parsing ABDM_PUBLIC_CERT_PEM")
+            errors.append("ABDM_PUBLIC_CERT_PEM: failed to parse certificate/public key")
 
     # 2. Try ABHA public certificate endpoint with valid UUID & Bearer token (auto-regenerates token on 401)
     try:
@@ -142,7 +146,7 @@ async def get_abdm_public_key():
             "GET",
             config.ABHA_CERT_URL,
             headers_builder=lambda: {"REQUEST-ID": str(uuid.uuid4()), "TIMESTAMP": _now_iso()},
-            timeout=min(config.HTTP_TIMEOUT, 8.0),
+            timeout=config.HTTP_TIMEOUT,
         )
         if r.status_code == 200:
             raw = r.text.strip()
@@ -160,10 +164,20 @@ async def get_abdm_public_key():
                 return _cached_public_key
             else:
                 log.warning("[CRYPTO] Could not parse cert/key from %s: %s...", config.ABHA_CERT_URL, cert_pem[:60])
+                errors.append("ABHA_CERT_URL: response could not be parsed as RSA public key")
         else:
             log.info("[CRYPTO] ABHA Cert endpoint (%s) returned status %s; checking Gateway certs", config.ABHA_CERT_URL, r.status_code)
+            errors.append(f"ABHA_CERT_URL: HTTP {r.status_code} ({r.text[:160]})")
+    except HTTPException as exc:
+        log.warning("[CRYPTO] ABHA Cert URL (%s) failed (%s): %s", config.ABHA_CERT_URL, exc.status_code, exc.detail)
+        errors.append(f"ABHA_CERT_URL: HTTP {exc.status_code} ({exc.detail})")
+    except httpx.RequestError as exc:
+        detail = format_proxy_error_detail(exc, config.ABHA_CERT_URL)
+        log.warning("[CRYPTO] Transport error contacting ABHA Cert URL (%s): %s", config.ABHA_CERT_URL, detail)
+        errors.append(f"ABHA_CERT_URL: {detail}")
     except Exception as exc:
         log.warning("[CRYPTO] Error contacting ABHA Cert URL (%s): %s", config.ABHA_CERT_URL, exc)
+        errors.append(f"ABHA_CERT_URL: {exc}")
 
     # 3. Try ABDM Gateway certs endpoint
     gateway_certs_url = config.ABDM_GATEWAY_CERTS_URL
@@ -174,7 +188,7 @@ async def get_abdm_public_key():
             "TIMESTAMP": _now_iso(),
             "X-CM-ID": cm_id,
         }
-        async with build_httpx_client(min(config.HTTP_TIMEOUT, 8.0), url=gateway_certs_url) as client:
+        async with build_httpx_client(config.HTTP_TIMEOUT, url=gateway_certs_url) as client:
             r = await client.get(gateway_certs_url, headers=headers)
         if r.status_code == 200:
             data = r.json()
@@ -184,14 +198,26 @@ async def get_abdm_public_key():
                 _key_source = f"GATEWAY_CERTS_URL ({gateway_certs_url})"
                 log.info("[CRYPTO] Successfully parsed public key from Gateway certs endpoint (%s)", gateway_certs_url)
                 return _cached_public_key
+            errors.append("ABDM_GATEWAY_CERTS_URL: no usable RSA key found in JWKS payload")
+        else:
+            errors.append(f"ABDM_GATEWAY_CERTS_URL: HTTP {r.status_code} ({r.text[:160]})")
+    except httpx.RequestError as exc:
+        detail = format_proxy_error_detail(exc, gateway_certs_url)
+        log.warning("[CRYPTO] Transport error contacting ABDM Gateway certs URL: %s", detail)
+        errors.append(f"ABDM_GATEWAY_CERTS_URL: {detail}")
     except Exception as exc:
         log.warning("[CRYPTO] Error contacting ABDM Gateway certs URL: %s", exc)
+        errors.append(f"ABDM_GATEWAY_CERTS_URL: {exc}")
 
     # 4. Fail closed instead of generating a fake RSA key ABDM cannot decrypt
     _key_source = "UNAVAILABLE"
+    cause_suffix = f" Causes: {' | '.join(errors)}" if errors else ""
     raise HTTPException(
         status_code=502,
-        detail="Unable to fetch ABDM public certificate from ABDM_PUBLIC_CERT_PEM, ABHA_CERT_URL, or ABDM_GATEWAY_CERTS_URL.",
+        detail=(
+            "Unable to fetch ABDM public certificate from ABDM_PUBLIC_CERT_PEM, "
+            f"ABHA_CERT_URL, or ABDM_GATEWAY_CERTS_URL.{cause_suffix}"
+        ),
     )
 
 
