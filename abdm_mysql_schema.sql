@@ -50,6 +50,12 @@ CREATE TABLE IF NOT EXISTS `abha_care_contexts` (
     `LinkedDate` VARCHAR(64) DEFAULT NULL,
     `HiType` VARCHAR(64) DEFAULT 'OPConsultation',
     `AbdmRequestId` VARCHAR(128) DEFAULT NULL,
+    `AbhaAddress` VARCHAR(128) DEFAULT NULL,
+    `UpdatedDate` VARCHAR(64) DEFAULT NULL,
+    `ErrorSource` VARCHAR(32) DEFAULT NULL,
+    `ErrorCode` VARCHAR(64) DEFAULT NULL,
+    `ErrorMessage` TEXT DEFAULT NULL,
+    `ErrorAt` VARCHAR(64) DEFAULT NULL,
     PRIMARY KEY (`Id`),
     KEY `ix_care_context_pat` (`PatientId`),
     KEY `ix_care_context_ref` (`ReferenceNumber`),
@@ -135,6 +141,7 @@ CREATE TABLE IF NOT EXISTS `abha_consent_requests` (
     `FlowStep` VARCHAR(64) DEFAULT 'HIU_CONSENT_INIT',
     `TransactionId` VARCHAR(64) DEFAULT NULL,
     `CompletedStepsJson` MEDIUMTEXT DEFAULT NULL,
+    `CareContextsJson` MEDIUMTEXT DEFAULT NULL,
     `LastError` TEXT DEFAULT NULL,
     `StatusUpdatedAt` VARCHAR(64) DEFAULT NULL,
     `Direction` VARCHAR(16) DEFAULT 'HIU',
@@ -170,6 +177,10 @@ CREATE TABLE IF NOT EXISTS `abha_health_information_transfers` (
     `ReceivedAt` VARCHAR(64) DEFAULT NULL,
     `CreatedDate` VARCHAR(64) DEFAULT NULL,
     `UpdatedDate` VARCHAR(64) DEFAULT NULL,
+    `ErrorSource` VARCHAR(32) DEFAULT NULL,
+    `ErrorCode` VARCHAR(64) DEFAULT NULL,
+    `ErrorMessage` TEXT DEFAULT NULL,
+    `ErrorAt` VARCHAR(64) DEFAULT NULL,
     PRIMARY KEY (`TransactionId`),
     KEY `ix_hi_txn_patient` (`PatientId`),
     KEY `ix_hi_txn_status` (`Status`)
@@ -195,3 +206,29 @@ CREATE TABLE IF NOT EXISTS `abha_health_records` (
     KEY `ix_records_patient` (`PatientId`),
     KEY `ix_records_hitype` (`HiType`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ------------------------------------------------------------------------------
+-- 10. API Audit Logs Table & Compatibility View
+-- Stores ProDoc requests, ABDM outbound requests, and ABDM inbound callbacks
+-- ------------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS `abha_api_logs` (
+    `Id` INT NOT NULL AUTO_INCREMENT,
+    `LogType` VARCHAR(32) NOT NULL,
+    `Endpoint` VARCHAR(255) NOT NULL,
+    `Method` VARCHAR(16) NOT NULL,
+    `RequestId` VARCHAR(128) DEFAULT NULL,
+    `PatientId` VARCHAR(64) DEFAULT NULL,
+    `AbhaAddress` VARCHAR(128) DEFAULT NULL,
+    `RequestBody` MEDIUMTEXT DEFAULT NULL,
+    `ResponseBody` MEDIUMTEXT DEFAULT NULL,
+    `HttpStatus` INT DEFAULT NULL,
+    `ExecutionTimeMs` FLOAT DEFAULT NULL,
+    `Timestamp` VARCHAR(64) NOT NULL,
+    PRIMARY KEY (`Id`),
+    KEY `ix_log_req_id` (`RequestId`),
+    KEY `ix_log_patient` (`PatientId`),
+    KEY `ix_log_type` (`LogType`),
+    KEY `ix_log_timestamp` (`Timestamp`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE OR REPLACE VIEW `tbl_ABHA_Api_Logs` AS SELECT * FROM `abha_api_logs`;

@@ -1,0 +1,1901 @@
+{
+  "title": "ProDoc ABDM Middleware - Core & VB.NET OPD Working APIs",
+  "baseUrl": "http://localhost:8000",
+  "headers": {
+    "Content-Type": "application/json"
+  },
+  "apis": [
+    {
+      "group": "0. Setup & Infrastructure",
+      "apiName": "Setup 1: Inspect / Refresh Global ABDM Session Token",
+      "method": "GET",
+      "url": "http://localhost:8000/api/abdm/session/token",
+      "whyWeHitThisApi": "Verifies the middleware can authenticate with ABDM Gateway and obtains/inspects the active OAuth accessToken before making M1/M2/M3 calls.",
+      "prodocRequestBody": null,
+      "pythonResponseBody": {
+        "success": true,
+        "status": "ACTIVE",
+        "session": {
+          "is_valid": true,
+          "expires_in_seconds": 1184,
+          "token_prefix": "eyJhbGci..."
+        },
+        "message": "Global session accessToken is active and auto-refreshes on expiry"
+      },
+      "whatHappensInPython": [
+        "Calls abdm_client.get_access_token() checking cached GLOBAL_ACCESS_TOKEN and GLOBAL_ACCESS_TOKEN_EXPIRY.",
+        "If missing, expired, or force_refresh=true, requests a new session token from ABDM Gateway and stores it in global memory."
+      ],
+      "abdmApiHitByPython": {
+        "method": "POST",
+        "url": "https://dev.abdm.gov.in/api/hiecm/gateway/v3/sessions",
+        "requestBody": {
+          "clientId": "<ABDM_CLIENT_ID>",
+          "clientSecret": "<ABDM_CLIENT_SECRET>",
+          "grantType": "client_credentials"
+        },
+        "responseBody": {
+          "accessToken": "<JWT_ACCESS_TOKEN>",
+          "expiresIn": 1200,
+          "tokenType": "bearer"
+        }
+      },
+      "boldAutoMapNote": "Python auto-manages GLOBAL_ACCESS_TOKEN and GLOBAL_ACCESS_TOKEN_EXPIRY; ProDoc never passes ABDM OAuth client secrets or Bearer tokens.",
+      "possibleFailures": [
+        "ABDM Gateway 401/502 if ABDM_CLIENT_ID / ABDM_CLIENT_SECRET in .env are invalid or ABDM sandbox sessions endpoint is unreachable."
+      ],
+      "httpStatusCodes": [
+        "200 OK — Active GLOBAL_ACCESS_TOKEN returned.",
+        "502 Bad Gateway — ABDM /sessions auth failed (invalid clientId/clientSecret or ABDM unreachable)."
+      ]
+    },
+    {
+      "group": "0. Setup & Infrastructure",
+      "apiName": "Setup 2: Register Webhook / Bridge Callback URL",
+      "method": "POST",
+      "url": "http://localhost:8000/register-bridge",
+      "whyWeHitThisApi": "Registers your public ngrok/domain base URL with ABDM Gateway so ABDM can push async callbacks (/on-generate-token, /consent/request/hip/notify, /discover, /init, /confirm, etc.) to your Python server.",
+      "prodocRequestBody": {
+        "url": "https://<your-ngrok-or-domain>"
+      },
+      "pythonResponseBody": {
+        "status": "OK",
+        "http_status": 200,
+        "bridge_url": "https://<your-ngrok-or-domain>"
+      },
+      "whatHappensInPython": [
+        "Resolves custom URL (or auto-detects active ngrok tunnel on 127.0.0.1:4040).",
+        "Calls abdm_client.register_bridge_url() with Bearer accessToken (auto-regenerates token on HTTP 401)."
+      ],
+      "abdmApiHitByPython": {
+        "method": "PATCH",
+        "url": "https://dev.abdm.gov.in/api/hiecm/gateway/v3/bridge/url",
+        "requestBody": {
+          "url": "https://<your-ngrok-or-domain>"
+        },
+        "responseBody": {
+          "status": "200 / 202 Accepted (empty or acknowledgment JSON)"
+        }
+      },
+      "boldAutoMapNote": "If 'url' is omitted, Python auto-detects the live ngrok HTTPS tunnel URL from 127.0.0.1:4040 and patches ABDM Gateway automatically.",
+      "possibleFailures": [
+        "ABDM 400/401 if ngrok is not running or URL is not public HTTPS; invalid Bearer token triggers automatic 401 session regeneration + retry."
+      ],
+      "httpStatusCodes": [
+        "200 OK — Bridge URL registered/updated with ABDM.",
+        "400 Bad Request — Invalid or non-public HTTPS bridge URL.",
+        "401 Unauthorized — Gateway Bearer token expired (auto-retried by Python).",
+        "502 Bad Gateway — Unable to reach ABDM Gateway or ngrok tunnel."
+      ]
+    },
+    {
+      "group": "1. Milestone 1 (M1): New ABHA Enrolment & Verification (APIs 1 to 7)",
+      "apiName": "API 1: Register Patient / Request ABHA Enrolment OTP",
+      "method": "POST",
+      "url": "http://localhost:8000/api/abdm/patients/register",
+      "whyWeHitThisApi": "Starts new ABHA number creation for a patient via Aadhaar OTP. ProDoc passes plain Aadhaar; Python handles ABDM RSA-2048 encryption.",
+      "prodocRequestBody": {
+        "patientId": "<PRODOC_PATIENT_ID_OR_OMIT_FOR_TMP>",
+        "aadhaarNumber": "<12_DIGIT_AADHAAR>",
+        "mobile": "<10_DIGIT_MOBILE>",
+        "name": "<PATIENT_NAME>",
+        "dob": "YYYY-MM-DD",
+        "gender": "M",
+        "consent": true
+      },
+      "pythonResponseBody": {
+        "success": true,
+        "status": "OTP_PENDING",
+        "patientId": "TMP-XXXXXXXX",
+        "isTempPatientId": true,
+        "transactionId": "<ABDM_TXN_ID>",
+        "message": "OTP sent to Aadhaar registered mobile number ending with ******XXXX"
+      },
+      "whatHappensInPython": [
+        "Resolves patientId or creates a provisional TMP-* ID if omitted/null/placeholder.",
+        "Validates consent=true and 12-digit Aadhaar.",
+        "Fetches ABDM RSA public cert and encrypts Aadhaar via crypto_abdm.encrypt_abdm().",
+        "Sends OTP request to ABDM M1 using abdm_http_request() (auto-retries on 401).",
+        "Saves enrolment session under m1_enrolments and abha_otp_sessions (enrol:{txnId}, enrol:{patientId})."
+      ],
+      "abdmApiHitByPython": {
+        "method": "POST",
+        "url": "https://abhasbx.abdm.gov.in/abha/api/v3/enrollment/request/otp",
+        "requestBody": {
+          "txnId": "",
+          "scope": [
+            "abha-enrol"
+          ],
+          "loginHint": "aadhaar",
+          "loginId": "<RSA_ENCRYPTED_AADHAAR_B64>",
+          "otpSystem": "aadhaar"
+        },
+        "responseBody": {
+          "txnId": "<ABDM_TXN_ID>",
+          "message": "OTP sent to Aadhaar registered mobile number ending with ******XXXX"
+        }
+      },
+      "boldAutoMapNote": "If patientId is omitted/null, Python auto-assigns a temporary TMP-* ID; Aadhaar is auto-encrypted using ABDM's RSA-2048 public certificate and txnId is auto-saved under enrol:{txnId} & enrol:{patientId}.",
+      "possibleFailures": [
+        "400 Patient consent is mandatory: sent consent != true.",
+        "400 Valid 12-digit Aadhaar number is required: Aadhaar format invalid.",
+        "400/502 ABDM enrolment OTP failed: Aadhaar number invalid in sandbox or rate-limited."
+      ],
+      "httpStatusCodes": [
+        "200 OK — Aadhaar OTP sent (status: OTP_PENDING).",
+        "400 Bad Request — Missing consent=true or invalid 12-digit Aadhaar.",
+        "422 Unprocessable Entity — Malformed JSON body or missing required field (aadhaarNumber).",
+        "429 Too Many Requests — ABDM Aadhaar OTP rate limit hit.",
+        "502 Bad Gateway — ABDM did not return txnId or certificate fetch failed."
+      ]
+    },
+    {
+      "group": "1. Milestone 1 (M1): New ABHA Enrolment & Verification (APIs 1 to 7)",
+      "apiName": "API 2: Verify ABHA Enrolment OTP",
+      "method": "POST",
+      "url": "http://localhost:8000/api/abdm/patients/verify-otp",
+      "whyWeHitThisApi": "Completes ABHA creation using the Aadhaar OTP received on the citizen's phone and stores the patient's ABHA Number, ABHA Address, and X-token/R-token in DB.",
+      "prodocRequestBody": {
+        "patientId": "<PATIENT_ID_OR_TMP_FROM_API_1>",
+        "transactionId": "<transactionId_FROM_API_1>",
+        "otp": "<6_DIGIT_OTP>",
+        "mobile": "<10_DIGIT_MOBILE>"
+      },
+      "pythonResponseBody": {
+        "success": true,
+        "status": "ABHA_CREATED",
+        "patientId": "TMP-XXXXXXXX",
+        "isTempPatientId": true,
+        "ABHANumber": "xx-xxxx-xxxx-1234",
+        "ABHAAddress": "<ABHA_ADDRESS@sbx>",
+        "name": "<PATIENT_NAME>",
+        "gender": "M",
+        "dob": "YYYY-MM-DD",
+        "message": "ABHA created and linked successfully"
+      },
+      "whatHappensInPython": [
+        "Looks up saved enrolment session by patientId or txnId (auto-resolves txnId/mobile if omitted).",
+        "RSA-encrypts OTP with ABDM public certificate.",
+        "Calls ABDM enrol/byAadhaar and extracts ABHAProfile + tokens (X-token & refreshToken).",
+        "Saves tokens in abha_tokens, profile in abha_profiles, and linked record in abha_patient_mapping."
+      ],
+      "abdmApiHitByPython": {
+        "method": "POST",
+        "url": "https://abhasbx.abdm.gov.in/abha/api/v3/enrollment/enrol/byAadhaar",
+        "requestBody": {
+          "authData": {
+            "authMethods": [
+              "otp"
+            ],
+            "otp": {
+              "txnId": "<ABDM_TXN_ID>",
+              "otpValue": "<RSA_ENCRYPTED_OTP_B64>",
+              "mobile": "<10_DIGIT_MOBILE>"
+            }
+          },
+          "consent": {
+            "code": "abha-enrollment",
+            "version": "1.4"
+          }
+        },
+        "responseBody": {
+          "txnId": "<ABDM_TXN_ID>",
+          "message": "ABHA created successfully",
+          "ABHAProfile": {
+            "ABHANumber": "91-xxxx-xxxx-1234",
+            "preferredAbhaAddress": "<ABHA_ADDRESS@sbx>",
+            "phrAddress": [
+              "<ABHA_ADDRESS@sbx>"
+            ],
+            "firstName": "<FIRST>",
+            "lastName": "<LAST>",
+            "gender": "M",
+            "dob": "DD-MM-YYYY"
+          },
+          "tokens": {
+            "token": "<X_TOKEN_JWT>",
+            "refreshToken": "<R_TOKEN_JWT>",
+            "expiresIn": 1800
+          }
+        }
+      },
+      "boldAutoMapNote": "If transactionId or mobile are omitted, Python auto-maps them from the saved API 1 enrolment session (m1_enrolments / abha_otp_sessions) and auto-stores X-token, R-token, ABHAProfile, and linked mapping in MySQL.",
+      "possibleFailures": [
+        "400 otp is required / No pending Aadhaar enrolment transaction found: API 1 not called first or invalid transactionId.",
+        "400/422 ABDM OTP verification failed: wrong OTP or OTP expired."
+      ],
+      "httpStatusCodes": [
+        "200 OK — ABHA created and linked (status: ABHA_CREATED).",
+        "400 Bad Request — Missing otp, missing pending API 1 session, or ABDM rejected wrong/expired OTP.",
+        "422 Unprocessable Entity — Malformed JSON or missing otp."
+      ]
+    },
+    {
+      "group": "1. Milestone 1 (M1): New ABHA Enrolment & Verification (APIs 1 to 7)",
+      "apiName": "API 3 (Stage A): Search Existing ABHA",
+      "method": "POST",
+      "url": "http://localhost:8000/api/abdm/abha/search",
+      "whyWeHitThisApi": "Finds all existing ABHA accounts registered against a patient's mobile number (returns masked ABHA numbers & indices for account selection).",
+      "prodocRequestBody": {
+        "action": "SEARCH",
+        "patientId": "<PRODOC_PATIENT_ID_OR_OMIT_FOR_TMP>",
+        "searchType": "MOBILE",
+        "searchValue": "<10_DIGIT_MOBILE>"
+      },
+      "pythonResponseBody": {
+        "success": true,
+        "patientId": "TMP-XXXXXXXX",
+        "isTempPatientId": true,
+        "searchTxnId": "<SEARCH_TXN_ID>",
+        "matches": [
+          {
+            "index": 1,
+            "ABHANumber": "xx-xxxx-xxxx-1234",
+            "abhaAddress": "<IF_RETURNED_BY_ABDM>",
+            "verificationRequired": true
+          }
+        ],
+        "message": "ABHA search completed"
+      },
+      "whatHappensInPython": [
+        "Issues a fresh TMP-* ID when patientId is absent so shared-mobile searches do not overwrite an already-linked patient.",
+        "RSA-encrypts mobile number and calls ABDM search endpoint.",
+        "Stores searchTxnId and candidate accounts in m1_searches and MySQL abha_searches."
+      ],
+      "abdmApiHitByPython": {
+        "method": "POST",
+        "url": "https://abhasbx.abdm.gov.in/abha/api/v3/profile/account/abha/search",
+        "requestBody": {
+          "scope": [
+            "search-abha"
+          ],
+          "mobile": "<RSA_ENCRYPTED_MOBILE_B64>"
+        },
+        "responseBody": [
+          {
+            "txnId": "<SEARCH_TXN_ID>",
+            "ABHA": [
+              {
+                "index": 1,
+                "ABHANumber": "xx-xxxx-xxxx-1234",
+                "name": null
+              }
+            ]
+          }
+        ]
+      },
+      "boldAutoMapNote": "If patientId is omitted/null (or if mobile belongs to a previously linked different patient), Python auto-creates a fresh TMP-* ID to prevent cross-patient collision and auto-saves searchTxnId + matches[].",
+      "possibleFailures": [
+        "success:false ABHA_NOT_FOUND: No ABHA linked to that mobile or missing searchValue."
+      ],
+      "httpStatusCodes": [
+        "200 OK — Search completed (returns matches[] or ABHA_NOT_FOUND).",
+        "401 Unauthorized — Gateway Bearer token expired (auto-retried).",
+        "422 Unprocessable Entity — Invalid JSON payload."
+      ]
+    },
+    {
+      "group": "1. Milestone 1 (M1): New ABHA Enrolment & Verification (APIs 1 to 7)",
+      "apiName": "API 3 (Stage B): Request Login OTP for Selected ABHA",
+      "method": "POST",
+      "url": "http://localhost:8000/api/abdm/abha/search",
+      "whyWeHitThisApi": "Sends an ABDM login OTP for the specific ABHA account the patient selects (by abhaAddress, abhaNumber, or selectedIndex).",
+      "prodocRequestBody": {
+        "action": "REQUEST_OTP",
+        "patientId": "<PATIENT_ID_OR_TMP_FROM_STAGE_A>",
+        "searchTxnId": "<searchTxnId_FROM_STAGE_A>",
+        "abhaAddress": "<SELECTED_ABHA_ADDRESS@sbx>",
+        "selectedIndex": 1,
+        "verificationMode": "mobile"
+      },
+      "pythonResponseBody": {
+        "success": true,
+        "status": "OTP_SENT",
+        "patientId": "TMP-XXXXXXXX",
+        "isTempPatientId": true,
+        "searchTxnId": "<SEARCH_TXN_ID>",
+        "otpTxnId": "<OTP_TXN_ID>",
+        "selectedAccount": {
+          "index": 1,
+          "ABHANumber": "xx-xxxx-xxxx-1234",
+          "verificationRequired": true
+        },
+        "message": "OTP sent to registered mobile number"
+      },
+      "whatHappensInPython": [
+        "Matches requested account by abhaAddress (exact or <14digits>@sbx suffix or DB lookup), abhaNumber, or selectedIndex.",
+        "If search flow uses index mode, RSA-encrypts ABDM index and calls profile/login/request/otp; if custom abhaAddress not exposed in Stage A, falls back to PHR login /phr/web/login/abha/request/otp.",
+        "Saves otpTxnId, loginMode, and selection metadata in m1_otp_txns and abha_otp_sessions."
+      ],
+      "abdmApiHitByPython": {
+        "method": "POST",
+        "url": "https://abhasbx.abdm.gov.in/abha/api/v3/profile/login/request/otp",
+        "alternateUrl": "https://abhasbx.abdm.gov.in/abha/api/v3/phr/web/login/abha/request/otp",
+        "requestBody": {
+          "scope": [
+            "abha-login",
+            "search-abha",
+            "mobile-verify"
+          ],
+          "loginHint": "index",
+          "loginId": "<RSA_ENCRYPTED_INDEX_B64>",
+          "otpSystem": "abdm",
+          "txnId": "<SEARCH_TXN_ID>"
+        },
+        "responseBody": {
+          "txnId": "<OTP_TXN_ID>",
+          "message": "OTP sent to ABHA registered mobile number ending with ******XXXX"
+        }
+      },
+      "boldAutoMapNote": "If searchTxnId is omitted, Python auto-resolves the latest searchTxnId for patientId; it auto-matches the citizen's ABHA by abhaAddress (including masked <14digits>@sbx or DB mapping), abhaNumber, or selectedIndex, and automatically falls back to PHR ABHA-Address login if custom abhaAddress was hidden in Stage A.",
+      "possibleFailures": [
+        "400 searchTxnId is required: Stage A was not run first.",
+        "400 Multiple ABHA accounts match those digits: pass explicit selectedIndex (0, 1, ...).",
+        "400 Requested ABHA account not found: invalid abhaNumber/selectedIndex — response lists available matches."
+      ],
+      "httpStatusCodes": [
+        "200 OK — OTP sent for selected account (status: OTP_SENT).",
+        "400 Bad Request — Missing searchTxnId, ambiguous digits match, or invalid abhaNumber/selectedIndex.",
+        "429 Too Many Requests — ABDM login OTP cooldown active."
+      ]
+    },
+    {
+      "group": "1. Milestone 1 (M1): New ABHA Enrolment & Verification (APIs 1 to 7)",
+      "apiName": "API 3 (Stage C): Verify Login OTP",
+      "method": "POST",
+      "url": "http://localhost:8000/api/abdm/abha/search",
+      "whyWeHitThisApi": "Verifies citizen ownership of the selected ABHA account via OTP, retrieves their X-token + refreshToken, fetches full ABHA profile, and returns a verificationId for API 4.",
+      "prodocRequestBody": {
+        "action": "VERIFY_OTP",
+        "patientId": "<PATIENT_ID_OR_TMP_FROM_STAGE_B>",
+        "otpTxnId": "<otpTxnId_FROM_STAGE_B>",
+        "otp": "<6_DIGIT_OTP>"
+      },
+      "pythonResponseBody": {
+        "success": true,
+        "status": "VERIFIED",
+        "patientId": "TMP-XXXXXXXX",
+        "isTempPatientId": true,
+        "verificationId": "VERIF-XXXXXXXX",
+        "ABHANumber": "91-xxxx-xxxx-1234",
+        "ABHAAddress": "<ABHA_ADDRESS@sbx>",
+        "name": "<PATIENT_NAME>",
+        "gender": "M",
+        "dob": "YYYY-MM-DD",
+        "message": "ABHA ownership verified successfully. Call API 4 to link it."
+      },
+      "whatHappensInPython": [
+        "RSA-encrypts OTP and calls ABDM verify endpoint matching loginMode (index vs abha-address).",
+        "Extracts X-token and refreshToken bundle via _extract_token_bundle() and fetches live profile from /profile/account (or /phr/web/login/profile/account).",
+        "Stores token, profile, and VERIF-* verification record in memory & MySQL."
+      ],
+      "abdmApiHitByPython": {
+        "method": "POST",
+        "url": "https://abhasbx.abdm.gov.in/abha/api/v3/profile/login/verify",
+        "alternateUrl": "https://abhasbx.abdm.gov.in/abha/api/v3/phr/web/login/abha/verify",
+        "requestBody": {
+          "scope": [
+            "abha-login",
+            "mobile-verify"
+          ],
+          "authData": {
+            "authMethods": [
+              "otp"
+            ],
+            "otp": {
+              "txnId": "<OTP_TXN_ID>",
+              "otpValue": "<RSA_ENCRYPTED_OTP_B64>"
+            }
+          }
+        },
+        "responseBody": {
+          "authResult": "success",
+          "token": "<X_TOKEN_JWT>",
+          "refreshToken": "<R_TOKEN_JWT>",
+          "expiresIn": 1800,
+          "ABHAProfile": {
+            "ABHANumber": "91-xxxx-xxxx-1234",
+            "preferredAbhaAddress": "<ABHA_ADDRESS@sbx>",
+            "name": "<PATIENT_NAME>"
+          }
+        }
+      },
+      "boldAutoMapNote": "If otpTxnId is omitted, Python auto-maps the latest search-login otpTxnId for patientId; after OTP verify, Python auto-extracts X-token + refreshToken, auto-fetches /profile/account, and issues VERIF-* verificationId.",
+      "possibleFailures": [
+        "400 otpTxnId and otp are required: Stage B not run first.",
+        "VERIFICATION_FAILED: wrong/expired OTP rejected by ABDM."
+      ],
+      "httpStatusCodes": [
+        "200 OK — OTP verified (status: VERIFIED, or VERIFICATION_FAILED on bad OTP).",
+        "400 Bad Request — Missing otpTxnId or otp."
+      ]
+    },
+    {
+      "group": "1. Milestone 1 (M1): New ABHA Enrolment & Verification (APIs 1 to 7)",
+      "apiName": "API 4: Link Existing Verified ABHA to ProDoc Patient",
+      "method": "POST",
+      "url": "http://localhost:8000/api/abdm/patients/link-existing",
+      "aliasUrls": [
+        "http://localhost:8000/api/abdm/abha/link-existing"
+      ],
+      "whyWeHitThisApi": "Binds the verified ABHA Number/Address to ProDoc's permanent hospital patientId and promotes any provisional TMP-* session data (tokens, profiles, care contexts) to that real patientId.",
+      "prodocRequestBody": {
+        "patientId": "13",
+        "tempPatientId": "<OPTIONAL_TMP_ID_FROM_API_3>",
+        "verificationId": "<verificationId_FROM_API_3_STAGE_C>",
+        "abhaNumber": "91-xxxx-xxxx-1234",
+        "abhaAddress": "<ABHA_ADDRESS@sbx>"
+      },
+      "pythonResponseBody": {
+        "success": true,
+        "status": "LINKED",
+        "patientId": 13,
+        "isTempPatientId": false,
+        "ABHANumber": "91-xxxx-xxxx-1234",
+        "ABHAAddress": "<ABHA_ADDRESS@sbx>",
+        "replacedTempPatientId": "TMP-XXXXXXXX",
+        "message": "Existing ABHA linked successfully"
+      },
+      "whatHappensInPython": [
+        "Validates verificationId (from API 3 Stage C) and extracts verified profile/tokens.",
+        "If patientId is real and tempPatientId (or linked TMP-* for that ABHA) exists, calls promote_temp_patient_id() across all MySQL tables & caches.",
+        "Persists verified mapping into abha_patient_mapping, abha_profiles, and abha_tokens."
+      ],
+      "abdmApiHitByPython": {
+        "method": "NONE (Local DB persistence using ABDM-verified session from API 3 Stage C)",
+        "url": null,
+        "requestBody": null,
+        "responseBody": null
+      },
+      "boldAutoMapNote": "Python auto-looks up verificationId -> verified profile/tokens and auto-promotes any provisional TMP-* patientId across all MySQL tables (abha_patient_mapping, abha_tokens, abha_profiles, abha_care_contexts, abha_health_records, abha_consent_requests) to ProDoc's real patientId.",
+      "possibleFailures": [
+        "400 Unknown verificationId / missing ABHA details: API 3 Stage C not completed first."
+      ],
+      "httpStatusCodes": [
+        "200 OK — Existing ABHA linked & TMP-* promoted (status: LINKED).",
+        "400 Bad Request — Invalid/missing verificationId or missing ABHA details."
+      ]
+    },
+    {
+      "group": "1. Milestone 1 (M1): New ABHA Enrolment & Verification (APIs 1 to 7)",
+      "apiName": "API 5: Get Patient ABHA Profile",
+      "method": "POST",
+      "url": "http://localhost:8000/api/abdm/patients/profile",
+      "aliasUrls": [
+        "http://localhost:8000/api/abdm/patients/abha-profile",
+        "http://localhost:8000/api/abdm/abha/profile",
+        "GET/POST http://localhost:8000/api/abdm/patients/{patientId}/profile"
+      ],
+      "whyWeHitThisApi": "Fetches live ABHA demographics (ABHA Number, ABHA Address, name, gender, DOB) from ABDM (with automatic X-token refresh via R-token if ABDM-1006 occurs, and DB profile fallback).",
+      "prodocRequestBody": {
+        "patientId": "13"
+      },
+      "pythonResponseBody": {
+        "success": true,
+        "patientId": 13,
+        "abhaProfile": {
+          "ABHANumber": "91-xxxx-xxxx-1234",
+          "ABHAAddress": "<ABHA_ADDRESS@sbx>",
+          "name": "<PATIENT_NAME>",
+          "gender": "M",
+          "dob": "YYYY-MM-DD"
+        },
+        "message": "ABHA profile retrieved successfully"
+      },
+      "whatHappensInPython": [
+        "Resolves saved citizen X-token for patientId.",
+        "Calls ABDM profile GET endpoint with X-token header; on HTTP 400/401 ABDM-1006, refreshes X-token using saved refreshToken (POST /profile/account/request/token or PHR equivalent) and retries.",
+        "Updates abha_profiles and abha_patient_mapping; falls back to cached DB profile if offline/expired."
+      ],
+      "abdmApiHitByPython": {
+        "method": "GET",
+        "url": "https://abhasbx.abdm.gov.in/abha/api/v3/profile/account",
+        "alternateUrl": "https://abhasbx.abdm.gov.in/abha/api/v3/phr/web/login/profile/account",
+        "requestBody": null,
+        "responseBody": {
+          "ABHANumber": "91-xxxx-xxxx-1234",
+          "preferredAbhaAddress": "<ABHA_ADDRESS@sbx>",
+          "name": "<PATIENT_NAME>",
+          "gender": "M",
+          "yearOfBirth": "1998",
+          "monthOfBirth": "05",
+          "dayOfBirth": "14"
+        }
+      },
+      "boldAutoMapNote": "Python auto-resolves the patient's X-token + loginMode (ABHA vs PHR), auto-refreshes expired X-token via R-token on ABDM-1006, and falls back to saved abha_profiles if offline.",
+      "possibleFailures": [
+        "ABHA_PROFILE_NOT_FOUND: patient not verified/linked yet or X-token + R-token both expired and no cached profile exists."
+      ],
+      "httpStatusCodes": [
+        "200 OK — Profile returned (or ABHA_PROFILE_NOT_FOUND if no token/cache).",
+        "400 Bad Request (inside abdmStatus) — ABDM-1006 X-token expired (auto-refreshed via R-token when present).",
+        "422 Unprocessable Entity — Missing/invalid JSON on POST."
+      ]
+    },
+    {
+      "group": "1. Milestone 1 (M1): New ABHA Enrolment & Verification (APIs 1 to 7)",
+      "apiName": "API 6: Download Patient ABHA Card (PNG / PDF Base64)",
+      "method": "POST",
+      "url": "http://localhost:8000/api/abdm/patients/card",
+      "aliasUrls": [
+        "http://localhost:8000/api/abdm/patients/abha-card",
+        "http://localhost:8000/api/abdm/abha/card",
+        "GET/POST http://localhost:8000/api/abdm/patients/{patientId}/card"
+      ],
+      "whyWeHitThisApi": "Downloads the official ABHA Card image/PDF (Base64) so ProDoc EMR can display or print it.",
+      "prodocRequestBody": {
+        "patientId": "13",
+        "format": "PDF"
+      },
+      "pythonResponseBody": {
+        "success": true,
+        "patientId": 13,
+        "fileName": "ABHA_13.png",
+        "contentType": "image/png",
+        "fileBase64": "<BASE64_ENCODED_PNG_OR_PDF>",
+        "message": "ABHA card retrieved successfully"
+      },
+      "whatHappensInPython": [
+        "Uses _m1_get_first_200() across ABHA_CARD_URL / ABHA_DOWNLOAD_CARD_URL / ABHA_PHR_CARD_URL (accepting HTTP 200 and 202 Accepted binary PNG/PDF).",
+        "Auto-refreshes X-token via R-token on ABDM-1006.",
+        "Caches retrieved Base64 card into abha_profiles for future offline/expired fallback."
+      ],
+      "abdmApiHitByPython": {
+        "method": "GET",
+        "url": "https://abhasbx.abdm.gov.in/abha/api/v3/profile/account/abha-card",
+        "alternateUrl": "https://abhasbx.abdm.gov.in/abha/api/v3/phr/web/login/profile/abha/phr-card",
+        "requestBody": null,
+        "responseBody": "<Binary PNG / PDF bytes (HTTP 200 or 202 Accepted) or JSON {card/data}>"
+      },
+      "boldAutoMapNote": "Python auto-tries ABDM card endpoints matching loginMode, accepts both HTTP 200 and HTTP 202 Accepted binary PNG/PDF bytes, auto-refreshes X-token on ABDM-1006 via R-token, and falls back to cached card Base64 if ABDM rejects refresh.",
+      "possibleFailures": [
+        "ABHA_CARD_NOT_FOUND (HTTP 400 ABDM-1006 / ABDM-1007): No active X-token, R-token refresh failed/missing (re-verify OTP), and no prior cached card exists."
+      ],
+      "httpStatusCodes": [
+        "200 OK — Card Base64 returned (upstream ABDM may return 200 OK or 202 Accepted binary PNG/PDF).",
+        "400 Bad Request (inside abdmStatus) — ABDM-1006/1007 X-token expired and R-token refresh failed (returns cached card if available)."
+      ]
+    },
+    {
+      "group": "1. Milestone 1 (M1): New ABHA Enrolment & Verification (APIs 1 to 7)",
+      "apiName": "API 7: Get Patient ABHA QR Code",
+      "method": "POST",
+      "url": "http://localhost:8000/api/abdm/patients/qr",
+      "aliasUrls": [
+        "http://localhost:8000/api/abdm/patients/abha-qr",
+        "http://localhost:8000/api/abdm/abha/qr",
+        "GET/POST http://localhost:8000/api/abdm/patients/{patientId}/qr"
+      ],
+      "whyWeHitThisApi": "Downloads the citizen's official ABHA QR code PNG (Base64) for hospital registration / card printing.",
+      "prodocRequestBody": {
+        "patientId": "13"
+      },
+      "pythonResponseBody": {
+        "success": true,
+        "patientId": 13,
+        "ABHAAddress": "<ABHA_ADDRESS@sbx>",
+        "qrCodeBase64": "<BASE64_ENCODED_QR_PNG>",
+        "message": "ABHA QR code generated successfully"
+      },
+      "whatHappensInPython": [
+        "Calls _m1_get_first_200() on ABHA_QR_CODE_URL / ABHA_PHR_QR_CODE_URL (accepts 200 and 202 binary PNG, auto-refreshes expired X-token on ABDM-1006).",
+        "Caches QR Base64 in abha_profiles and returns it."
+      ],
+      "abdmApiHitByPython": {
+        "method": "GET",
+        "url": "https://abhasbx.abdm.gov.in/abha/api/v3/profile/account/qrCode",
+        "alternateUrl": "https://abhasbx.abdm.gov.in/abha/api/v3/phr/web/login/profile/abha/qr-code",
+        "requestBody": null,
+        "responseBody": "<Binary PNG bytes (HTTP 200 or 202 Accepted)>"
+      },
+      "boldAutoMapNote": "Python auto-resolves X-token & QR endpoint by loginMode, accepts HTTP 200 and 202 Accepted PNG bytes, auto-refreshes expired X-token via R-token on ABDM-1006, and caches QR PNG Base64 in abha_profiles.",
+      "possibleFailures": [
+        "ABHA_QR_NOT_FOUND: No active X-token, R-token refresh failed/expired, and no cached QR exists."
+      ],
+      "httpStatusCodes": [
+        "200 OK — QR PNG Base64 returned (upstream ABDM may return 200 OK or 202 Accepted binary PNG).",
+        "400 Bad Request (inside abdmStatus) — ABDM-1006/1007 X-token expired and R-token refresh failed (returns cached QR if available)."
+      ]
+    },
+    {
+      "group": "1B. ProDoc VB.NET OPD Form (frmRegisterABHAPatient - 5 Endpoints)",
+      "apiName": "OPD 1: Send Mobile Login OTP",
+      "method": "POST",
+      "url": "http://localhost:8000/api/abdm/register-patient/send-otp",
+      "whyWeHitThisApi": "Used by ProDoc VB.NET frmRegisterABHAPatient to send an ABDM login OTP using the patient's 10-digit mobile number.",
+      "prodocRequestBody": {
+        "patientId": "13",
+        "mobile": "<10_DIGIT_MOBILE>"
+      },
+      "pythonResponseBody": {
+        "success": true,
+        "transactionId": "<ABDM_TXN_ID>",
+        "txnId": "<ABDM_TXN_ID>",
+        "patientId": 13,
+        "regNo": 13,
+        "ABHANumber": "",
+        "abhaNumber": "",
+        "message": "OTP sent successfully"
+      },
+      "whatHappensInPython": [
+        "Reads patientId/regNo (from body, query param, or X-Patient-Id header) and validates 10-digit mobile.",
+        "RSA-encrypts mobile number via crypto_abdm.encrypt_abdm() and sets loginHint='mobile', otpSystem='abdm'.",
+        "Calls ABDM profile/login/request/otp and stores txnId across lookup keys in abha_otp_sessions."
+      ],
+      "abdmApiHitByPython": {
+        "method": "POST",
+        "url": "https://abhasbx.abdm.gov.in/abha/api/v3/profile/login/request/otp",
+        "requestBody": {
+          "scope": [
+            "abha-login",
+            "mobile-verify"
+          ],
+          "loginHint": "mobile",
+          "loginId": "<RSA_ENCRYPTED_MOBILE_B64>",
+          "otpSystem": "abdm"
+        },
+        "responseBody": {
+          "txnId": "<ABDM_TXN_ID>",
+          "message": "OTP sent to mobile number ending with ******XXXX"
+        }
+      },
+      "boldAutoMapNote": "Accepts patientId/regNo from body, query string, or X-Patient-Id header; auto-creates TMP-* if omitted; RSA-encrypts mobile and saves txnId under patientId, txnId, and mobile in abha_otp_sessions.",
+      "possibleFailures": [
+        "success:false: Invalid mobile (not 10 digits) or ABDM OTP gateway error."
+      ],
+      "httpStatusCodes": [
+        "200 OK — OTP sent (or success=false with abdm_status=400 on invalid mobile).",
+        "422 Unprocessable Entity — Invalid JSON body."
+      ]
+    },
+    {
+      "group": "1B. ProDoc VB.NET OPD Form (frmRegisterABHAPatient - 5 Endpoints)",
+      "apiName": "OPD 2: Verify Mobile Login OTP",
+      "method": "POST",
+      "url": "http://localhost:8000/api/abdm/register-patient/verify-otp",
+      "whyWeHitThisApi": "Verifies the mobile OTP in VB.NET and returns matching ABHA accounts[] (for selection) plus user token/profile details.",
+      "prodocRequestBody": {
+        "patientId": "13",
+        "transactionId": "<transactionId_FROM_SEND_OTP>",
+        "otp": "<6_DIGIT_OTP>"
+      },
+      "pythonResponseBody": {
+        "success": true,
+        "message": "OTP Verified Successfully and Profile Details Retrieved",
+        "transactionId": "<ABDM_TXN_ID>",
+        "txnId": "<ABDM_TXN_ID>",
+        "token": "<X_OR_T_TOKEN>",
+        "patientId": 13,
+        "regNo": 13,
+        "ABHANumber": "91-xxxx-xxxx-xxxx",
+        "ABHAAddress": "<ABHA_ADDRESS@sbx>",
+        "name": "<FULL_NAME>",
+        "gender": "M",
+        "dob": "YYYY-MM-DD",
+        "accounts": [
+          {
+            "ABHANumber": "91-xxxx-xxxx-xxxx",
+            "name": "<FULL_NAME>",
+            "preferredAbhaAddress": "<ABHA_ADDRESS@sbx>"
+          }
+        ]
+      },
+      "whatHappensInPython": [
+        "Resolves OTP transactionId from body or abha_otp_sessions and RSA-encrypts OTP.",
+        "Calls ABDM profile/login/verify, extracts T-token/X-token and accounts[], fetches /profile/account when X-token is present, and saves session/profile to MySQL."
+      ],
+      "abdmApiHitByPython": {
+        "method": "POST",
+        "url": "https://abhasbx.abdm.gov.in/abha/api/v3/profile/login/verify",
+        "requestBody": {
+          "scope": [
+            "abha-login",
+            "mobile-verify"
+          ],
+          "authData": {
+            "authMethods": [
+              "otp"
+            ],
+            "otp": {
+              "txnId": "<ABDM_TXN_ID>",
+              "otpValue": "<RSA_ENCRYPTED_OTP_B64>"
+            }
+          }
+        },
+        "responseBody": {
+          "authResult": "success",
+          "txnId": "<ABDM_TXN_ID>",
+          "token": "<T_OR_X_TOKEN>",
+          "accounts": [
+            {
+              "ABHANumber": "91-xxxx-xxxx-xxxx",
+              "name": "<FULL_NAME>"
+            }
+          ]
+        }
+      },
+      "boldAutoMapNote": "Auto-resolves latest txnId by patientId/mobile from abha_otp_sessions when omitted; auto-caches T-token / X-token and profile details in MySQL.",
+      "possibleFailures": [
+        "success:false / abdm_status 400: OTP mismatch, expired txnId, or missing prior send-otp session."
+      ],
+      "httpStatusCodes": [
+        "200 OK — OTP verified & accounts[] returned (or success=false with abdm_status=400 on bad OTP).",
+        "422 Unprocessable Entity — Invalid JSON body."
+      ]
+    },
+    {
+      "group": "1B. ProDoc VB.NET OPD Form (frmRegisterABHAPatient - 5 Endpoints)",
+      "apiName": "OPD 3: Get Selected ABHA Account Full Profile (2-in-1)",
+      "method": "POST",
+      "url": "http://localhost:8000/api/abdm/register-patient/get-abha-profile",
+      "whyWeHitThisApi": "Called when the VB.NET user selects one ABHA account from accounts[]; verifies the account (T-token -> X-token) and fetches full ABHA profile in a single response.",
+      "prodocRequestBody": {
+        "patientId": "13",
+        "ABHANumber": "91-xxxx-xxxx-xxxx",
+        "txnId": "<txnId_FROM_VERIFY_OTP>"
+      },
+      "pythonResponseBody": {
+        "success": true,
+        "message": "Patient profile details retrieved successfully",
+        "patientId": 13,
+        "regNo": 13,
+        "firstName": "<FIRST>",
+        "middleName": "<MIDDLE>",
+        "lastName": "<LAST>",
+        "name": "<FULL_NAME>",
+        "dob": "YYYY-MM-DD",
+        "gender": "M",
+        "mobile": "<MOBILE>",
+        "ABHANumber": "91-xxxx-xxxx-xxxx",
+        "ABHAAddress": "<ABHA_ADDRESS@sbx>",
+        "address": "<ADDRESS>",
+        "pincode": "<PINCODE>",
+        "stateName": "<STATE>",
+        "districtName": "<DISTRICT>",
+        "status": "ACTIVE"
+      },
+      "whatHappensInPython": [
+        "Internally runs Step 1 (POST /profile/login/verify/user with T-token + ABHANumber -> receives citizen X-token + refreshToken).",
+        "Internally runs Step 2 (GET /profile/account with X-token -> retrieves full KYC profile, photo, address, and saves to abha_tokens & abha_profiles)."
+      ],
+      "abdmApiHitByPython": {
+        "method": "POST -> GET (2-step)",
+        "url": "https://abhasbx.abdm.gov.in/abha/api/v3/profile/login/verify/user  ->  GET .../profile/account",
+        "requestBody": {
+          "ABHANumber": "91-xxxx-xxxx-xxxx",
+          "txnId": "<txnId_FROM_VERIFY_OTP>"
+        },
+        "responseBody": {
+          "ABHANumber": "91-xxxx-xxxx-xxxx",
+          "preferredAbhaAddress": "<ABHA_ADDRESS@sbx>",
+          "firstName": "<FIRST>",
+          "lastName": "<LAST>",
+          "gender": "M",
+          "yearOfBirth": "1998"
+        }
+      },
+      "boldAutoMapNote": "Auto-resolves cached T-token & txnId by patientId/ABHANumber, chains POST /profile/login/verify/user -> GET /profile/account automatically, and saves full profile + X-token.",
+      "possibleFailures": [
+        "success:false: ABDM OTP transaction session expired or already used (re-run OPD 1 -> OPD 2)."
+      ],
+      "httpStatusCodes": [
+        "200 OK — Full profile retrieved (or success=false if OTP txn expired).",
+        "422 Unprocessable Entity — Invalid JSON body."
+      ]
+    },
+    {
+      "group": "1B. ProDoc VB.NET OPD Form (frmRegisterABHAPatient - 5 Endpoints)",
+      "apiName": "OPD 4: Send ABHA Number Login OTP",
+      "method": "POST",
+      "url": "http://localhost:8000/api/abdm/register-patient/abhano-send-otp",
+      "whyWeHitThisApi": "Used by ProDoc VB.NET when the patient provides their 14-digit ABHA Number instead of searching by mobile.",
+      "prodocRequestBody": {
+        "patientId": "13",
+        "abhaNumber": "<14_DIGIT_ABHA_OR_XX-XXXX-XXXX-XXXX>"
+      },
+      "pythonResponseBody": {
+        "success": true,
+        "transactionId": "<ABDM_TXN_ID>",
+        "txnId": "<ABDM_TXN_ID>",
+        "patientId": 13,
+        "regNo": 13,
+        "ABHANumber": "91-xxxx-xxxx-xxxx",
+        "abhaNumber": "91-xxxx-xxxx-xxxx",
+        "message": "OTP sent successfully"
+      },
+      "whatHappensInPython": [
+        "Formats 14-digit ABHA number to XX-XXXX-XXXX-XXXX, RSA-encrypts it, and sets loginHint='abha-number', otpSystem='abdm'.",
+        "Calls ABDM profile/login/request/otp and saves OTP session under patientId, txnId, and abhaNumber."
+      ],
+      "abdmApiHitByPython": {
+        "method": "POST",
+        "url": "https://abhasbx.abdm.gov.in/abha/api/v3/profile/login/request/otp",
+        "requestBody": {
+          "scope": [
+            "abha-login",
+            "mobile-verify"
+          ],
+          "loginHint": "abha-number",
+          "loginId": "<RSA_ENCRYPTED_ABHA_NUMBER_B64>",
+          "otpSystem": "abdm"
+        },
+        "responseBody": {
+          "txnId": "<ABDM_TXN_ID>",
+          "message": "OTP sent to ABHA registered mobile number"
+        }
+      },
+      "boldAutoMapNote": "Auto-formats 14-digit ABHA Number (with or without hyphens), auto-resolves ABHA Address -> ABHA Number from DB if needed, and maps txnId under patientId + ABHA Number.",
+      "possibleFailures": [
+        "success:false: Invalid ABHA Number (must be 14 digits) or ABDM error."
+      ],
+      "httpStatusCodes": [
+        "200 OK — OTP sent (or success=false if ABHA Number is not 14 digits).",
+        "422 Unprocessable Entity — Invalid JSON body."
+      ]
+    },
+    {
+      "group": "1B. ProDoc VB.NET OPD Form (frmRegisterABHAPatient - 5 Endpoints)",
+      "apiName": "OPD 5: Verify ABHA Number Login OTP",
+      "method": "POST",
+      "url": "http://localhost:8000/api/abdm/register-patient/abhano-verify-otp",
+      "whyWeHitThisApi": "Verifies the ABHA-number OTP in VB.NET, stores the citizen X-token + refreshToken, and immediately returns full ABHA Number, ABHA Address, and profile details.",
+      "prodocRequestBody": {
+        "patientId": "13",
+        "transactionId": "<transactionId_FROM_ABHANO_SEND_OTP>",
+        "otp": "<6_DIGIT_OTP>"
+      },
+      "pythonResponseBody": {
+        "success": true,
+        "message": "OTP Verified Successfully and Profile Details Retrieved",
+        "transactionId": "<ABDM_TXN_ID>",
+        "txnId": "<ABDM_TXN_ID>",
+        "token": "<X_TOKEN_JWT>",
+        "patientId": 13,
+        "regNo": 13,
+        "ABHANumber": "91-xxxx-xxxx-xxxx",
+        "ABHAAddress": "<ABHA_ADDRESS@sbx>",
+        "name": "<FULL_NAME>",
+        "firstName": "<FIRST>",
+        "lastName": "<LAST>",
+        "gender": "M",
+        "dob": "YYYY-MM-DD",
+        "mobile": "<MOBILE>"
+      },
+      "whatHappensInPython": [
+        "RSA-encrypts OTP and calls ABDM profile/login/verify.",
+        "Fetches full /profile/account with returned X-token and persists tokens + profile + patient mapping in MySQL."
+      ],
+      "abdmApiHitByPython": {
+        "method": "POST",
+        "url": "https://abhasbx.abdm.gov.in/abha/api/v3/profile/login/verify",
+        "requestBody": {
+          "scope": [
+            "abha-login",
+            "mobile-verify"
+          ],
+          "authData": {
+            "authMethods": [
+              "otp"
+            ],
+            "otp": {
+              "txnId": "<ABDM_TXN_ID>",
+              "otpValue": "<RSA_ENCRYPTED_OTP_B64>"
+            }
+          }
+        },
+        "responseBody": {
+          "authResult": "success",
+          "txnId": "<ABDM_TXN_ID>",
+          "token": "<X_TOKEN_JWT>",
+          "refreshToken": "<R_TOKEN_JWT>",
+          "ABHAProfile": {
+            "ABHANumber": "91-xxxx-xxxx-xxxx",
+            "preferredAbhaAddress": "<ABHA_ADDRESS@sbx>"
+          }
+        }
+      },
+      "boldAutoMapNote": "Auto-resolves txnId for patientId/ABHANumber, RSA-encrypts OTP, fetches live /profile/account, and persists X-token, R-token, and linked mapping in MySQL.",
+      "possibleFailures": [
+        "success:false / abdm_status 400: Wrong/expired OTP or expired transaction."
+      ],
+      "httpStatusCodes": [
+        "200 OK — OTP verified & full profile saved (or success=false with abdm_status=400).",
+        "422 Unprocessable Entity — Invalid JSON body."
+      ]
+    },
+    {
+      "group": "2. Milestone 2 (M2): Care Context Linking & Status (APIs 8 to 10)",
+      "apiName": "API 8: Register / Link HIP Care Contexts",
+      "method": "POST",
+      "url": "http://localhost:8000/api/abdm/hip/care-context/register",
+      "aliasUrls": [
+        "http://localhost:8000/care-context/register",
+        "http://localhost:8000/link/carecontext"
+      ],
+      "whyWeHitThisApi": "Registers hospital visits/prescriptions/lab reports (care contexts) onto the patient's ABHA health locker so patients and doctors can pull them in M3.",
+      "prodocRequestBody": {
+        "patientId": "13",
+        "tempPatientId": "<OPTIONAL_TMP_ID_TO_PROMOTE>",
+        "careContexts": [
+          {
+            "referenceNumber": "OPD-2026-001",
+            "display": "OPD Consultation - Dr. Sharma",
+            "hiType": "OPConsultation",
+            "clinicalData": {
+              "doctor": "Dr. Sharma",
+              "diagnosis": "Viral Fever",
+              "medications": [
+                "Paracetamol 500mg"
+              ],
+              "notes": "Rest and hydration"
+            }
+          }
+        ]
+      },
+      "pythonResponseBody": {
+        "success": true,
+        "status": "SUCCESS",
+        "patientId": 13,
+        "transactionId": "TXN-CC-XXXXXXXX",
+        "linkedCareContexts": [
+          "OPD-2026-001"
+        ],
+        "message": "Care context linking completed successfully",
+        "linkToken": "<JWT_LINK_TOKEN>",
+        "linkTokenExpiresAt": 1811660000.0,
+        "linkTokenExpiresAtIso": "2027-06-01T00:00:00.000Z",
+        "remainingDays": 180,
+        "tokenSource": "PRODOC_DB_OR_CACHE",
+        "abdm_request_id": "<UUID>"
+      },
+      "whatHappensInPython": [
+        "Promotes TMP-* patientId to real patientId if tempPatientId or matching ABHA mapping exists.",
+        "Checks valid linkToken (ProDoc body -> case-insensitive DB/cache -> auto-calls ABDM /generate-token if missing/expired).",
+        "Posts careContexts to ABDM /hip/v3/link/carecontext with X-HIP-ID and X-LINK-TOKEN headers.",
+        "Waits for on-carecontext webhook callback and saves records in abha_care_contexts & abha_health_records (ready for M3 FHIR sharing)."
+      ],
+      "abdmApiHitByPython": {
+        "method": "POST",
+        "url": "https://dev.abdm.gov.in/api/hiecm/hip/v3/link/carecontext",
+        "requestBody": {
+          "abhaAddress": "<ABHA_ADDRESS@sbx>",
+          "patient": [
+            {
+              "referenceNumber": "PRODOC-13",
+              "display": "<PATIENT_NAME>",
+              "careContexts": [
+                {
+                  "referenceNumber": "OPD-2026-001",
+                  "display": "OPD Consultation - Dr. Sharma"
+                }
+              ],
+              "hiType": "OPConsultation",
+              "count": 1
+            }
+          ]
+        },
+        "responseBody": {
+          "http_status": "202 Accepted (async callback /api/v3/hip/link/on-carecontext delivers {status, response: {requestId}})"
+        }
+      },
+      "boldAutoMapNote": "Auto-promotes TMP-* -> real patientId (if tempPatientId or ABHA mapping exists), auto-resolves abhaAddress/demographics/regNo from MySQL, auto-looks up valid 180-day linkToken case-insensitively by abhaAddress (across link_tokens, abha_tokens, abha_patient_mapping), and auto-generates a fresh linkToken via ABDM if missing/expired.",
+      "possibleFailures": [
+        "400 careContexts list cannot be empty: no care contexts supplied.",
+        "400 No link token or linked ABHA address found: patient not linked in M1 and abhaAddress/demographics omitted.",
+        "400 ABDM-1092 Duplicate Link token request: ABDM already issued an active 180-day linkToken for (HIP_ID, abhaAddress) earlier — pass 'linkToken' in request body or sync abha_tokens table.",
+        "status=PENDING / FAILED: ABDM Gateway callback timed out or rejected care context payload."
+      ],
+      "httpStatusCodes": [
+        "200 OK — Care contexts registered (status: SUCCESS / PENDING / FAILED); upstream ABDM returns 202 Accepted.",
+        "400 Bad Request — Empty careContexts, missing patientId/abhaAddress, missing demographics for linkToken generation, or ABDM-1092 Duplicate Link token request.",
+        "404 Not Found — Typo or extra trailing characters in URL path.",
+        "422 Unprocessable Entity — Invalid JSON schema for careContexts[]."
+      ]
+    },
+    {
+      "group": "2. Milestone 2 (M2): Care Context Linking & Status (APIs 8 to 10)",
+      "apiName": "API 9: Get Care Context Linking Status",
+      "method": "POST",
+      "url": "http://localhost:8000/api/abdm/hip/care-context/status",
+      "aliasUrls": [
+        "GET/POST http://localhost:8000/api/abdm/hip/care-context/status/{identifier}"
+      ],
+      "whyWeHitThisApi": "Checks live linking status (SUCCESS / PENDING / FAILED) for a care-context registration transactionId or ABDM requestId.",
+      "prodocRequestBody": {
+        "transactionId": "TXN-CC-XXXXXXXX"
+      },
+      "pythonResponseBody": {
+        "success": true,
+        "transactionId": "TXN-CC-XXXXXXXX",
+        "requestId": "<UUID>",
+        "patientId": 13,
+        "abhaAddress": "<ABHA_ADDRESS@sbx>",
+        "status": "SUCCESS",
+        "message": "Care context linking completed successfully"
+      },
+      "whatHappensInPython": [
+        "Looks up transactionId / abdm_request_id in care_context_transactions state."
+      ],
+      "abdmApiHitByPython": {
+        "method": "NONE (Reads live webhook-updated transaction status)",
+        "url": null,
+        "requestBody": null,
+        "responseBody": null
+      },
+      "boldAutoMapNote": "Auto-maps either internal TXN-CC-* transactionId or ABDM abdm_request_id UUID to the live linking state updated by webhook callbacks.",
+      "possibleFailures": [
+        "Returns status=PENDING if ABDM callback /on-carecontext has not arrived yet."
+      ],
+      "httpStatusCodes": [
+        "200 OK — Linking status returned (SUCCESS / PENDING / FAILED)."
+      ]
+    },
+    {
+      "group": "2. Milestone 2 (M2): Care Context Linking & Status (APIs 8 to 10)",
+      "apiName": "API 10: List Patient Care Contexts",
+      "method": "POST",
+      "url": "http://localhost:8000/api/abdm/patients/care-contexts",
+      "aliasUrls": [
+        "GET/POST http://localhost:8000/api/abdm/patients/{patientId}/care-contexts"
+      ],
+      "whyWeHitThisApi": "Lists all care contexts linked to a patient from MySQL so ProDoc can show visit linking history.",
+      "prodocRequestBody": {
+        "patientId": "13"
+      },
+      "pythonResponseBody": {
+        "success": true,
+        "patientId": 13,
+        "careContexts": [
+          {
+            "referenceNumber": "OPD-2026-001",
+            "display": "OPD Consultation - Dr. Sharma",
+            "hiType": "OPConsultation",
+            "status": "SUCCESS"
+          }
+        ],
+        "totalRecords": 1,
+        "message": "Care contexts retrieved successfully"
+      },
+      "whatHappensInPython": [
+        "Queries abha_care_contexts WHERE PatientId = ? merged with in-memory care_context_transactions."
+      ],
+      "abdmApiHitByPython": {
+        "method": "NONE (Local MySQL query)",
+        "url": null,
+        "requestBody": null,
+        "responseBody": null
+      },
+      "boldAutoMapNote": "Auto-merges persisted MySQL abha_care_contexts rows with in-memory care_context_transactions for the requested patientId.",
+      "possibleFailures": [
+        "400 patientId is required: patientId missing in both URL and body."
+      ],
+      "httpStatusCodes": [
+        "200 OK — List of linked care contexts returned.",
+        "400 Bad Request — patientId missing in both URL and JSON body."
+      ]
+    },
+    {
+      "group": "3. Milestone 3 (M3): HIU Consent & Health Information Transfer (APIs 11 to 16 + HIP 1-4)",
+      "apiName": "API 11: Initiate Consent Request (HIU)",
+      "method": "POST",
+      "url": "http://localhost:8000/api/abdm/hiu/consent/init",
+      "whyWeHitThisApi": "Requests patient consent on their ABHA app so ProDoc (acting as HIU) can fetch their medical records.",
+      "prodocRequestBody": {
+        "patientId": "7",
+        "purpose": "CAREMGT",
+        "hiTypes": [
+          "OPConsultation",
+          "Prescription",
+          "DiagnosticReport"
+        ],
+        "fromDate": "2025-12-04T00:00:00.000Z",
+        "toDate": "2026-12-04T09:00:00.000Z",
+        "dataEraseAt": "2027-01-04T00:00:00.000Z"
+      },
+      "pythonResponseBody": {
+        "success": true,
+        "status": "REQUESTED",
+        "patientId": 13,
+        "patientAbhaAddress": "<ABHA_ADDRESS@sbx>",
+        "consentRequestId": "<CONSENT_REQUEST_UUID>",
+        "dateRange": {
+          "from": "2025-12-03T00:00:00.000Z",
+          "to": "2026-12-03T00:00:00.000Z"
+        },
+        "purpose": {
+          "text": "Care Management",
+          "code": "CAREMGT",
+          "refUri": "https://dev.abdm.gov.in"
+        },
+        "hiTypes": [
+          "OPConsultation",
+          "Prescription",
+          "DiagnosticReport"
+        ],
+        "message": "Consent request submitted successfully"
+      },
+      "whatHappensInPython": [
+        "Resolves patientAbhaAddress, valid past dateRange, dataEraseAt, and HIU/requester identifiers from DB & config.",
+        "Saves REQUESTED row in abha_consent_requests.",
+        "Sends ABDM consent init payload to Gateway; patient receives notification in ABHA app."
+      ],
+      "abdmApiHitByPython": {
+        "method": "POST",
+        "url": "https://dev.abdm.gov.in/api/hiecm/consent/v3/request/init",
+        "requestBody": {
+          "consent": {
+            "purpose": {
+              "text": "Care Management",
+              "code": "CAREMGT",
+              "refUri": "https://dev.abdm.gov.in"
+            },
+            "patient": {
+              "id": "<ABHA_ADDRESS@sbx>"
+            },
+            "hiu": {
+              "id": "<HIU_ID>"
+            },
+            "hip": null,
+            "careContexts": null,
+            "requester": {
+              "name": "<FACILITY_NAME>",
+              "identifier": {
+                "type": "REGNO",
+                "value": "<REQUESTER_ID>",
+                "system": "https://abdm.gov.in"
+              }
+            },
+            "hiTypes": [
+              "OPConsultation",
+              "Prescription",
+              "DiagnosticReport"
+            ],
+            "permission": {
+              "accessMode": "VIEW",
+              "dateRange": {
+                "from": "<ISO_UTC>",
+                "to": "<ISO_UTC>"
+              },
+              "dataEraseAt": "<ISO_UTC>",
+              "frequency": {
+                "unit": "HOUR",
+                "value": 0,
+                "repeats": 0
+              }
+            }
+          }
+        },
+        "responseBody": {
+          "http_status": "202 Accepted (callbacks /consent/request/on-init and /consent/request/notify deliver consentRequestId & consentArtefacts)"
+        }
+      },
+      "boldAutoMapNote": "Auto-resolves patientAbhaAddress from DB if only patientId passed (and patientId if only patientAbhaAddress passed), clamps future toDate into valid past UTC, computes dataEraseAt, and sets HIU/requester IDs from .env.",
+      "possibleFailures": [
+        "400 patientId or patientAbhaAddress is required: patient cannot be resolved.",
+        "status=FAILED: ABDM Gateway rejected consent request (e.g. invalid patientAbhaAddress or bridge/HIU setup)."
+      ],
+      "httpStatusCodes": [
+        "200 OK — Consent request submitted (status: REQUESTED; upstream ABDM returns 202 Accepted).",
+        "400 Bad Request — Missing patientId/patientAbhaAddress or empty hiTypes."
+      ]
+    },
+    {
+      "group": "3. Milestone 3 (M3): HIU Consent & Health Information Transfer (APIs 11 to 16 + HIP 1-4)",
+      "apiName": "API 12: Get Consent Request Status",
+      "method": "POST",
+      "url": "http://localhost:8000/api/abdm/hiu/consent/status",
+      "whyWeHitThisApi": "Polls whether the patient has approved (GRANTED) or denied the consent request in their ABHA app, and returns the granted consentArtefactIds.",
+      "prodocRequestBody": {
+        "patientId": "13",
+        "consentRequestId": "<consentRequestId_FROM_API_11>"
+      },
+      "pythonResponseBody": {
+        "success": true,
+        "consentRequestId": "<CONSENT_REQUEST_UUID>",
+        "patientId": 13,
+        "status": "GRANTED",
+        "consentArtefactIds": [
+          "<ARTEFACT_UUID>"
+        ],
+        "message": "Consent status retrieved successfully"
+      },
+      "whatHappensInPython": [
+        "Queries abha_consent_requests (updated by ABDM /consent/request/notify webhook) and returns status + artefact IDs."
+      ],
+      "abdmApiHitByPython": {
+        "method": "NONE (Reads abha_consent_requests updated by ABDM /api/v3/hiu/consent/request/notify webhook)",
+        "url": null,
+        "requestBody": null,
+        "responseBody": null
+      },
+      "boldAutoMapNote": "Auto-resolves latest consent request by consentRequestId, AbdmRequestId, artefactId, or patientId (prioritizing GRANTED rows) updated by ABDM's /consent/request/notify webhook.",
+      "possibleFailures": [
+        "404 No consent request found: API 11 was not run for this patientId/consentRequestId.",
+        "status=REQUESTED: Patient has not approved consent in the ABHA app yet."
+      ],
+      "httpStatusCodes": [
+        "200 OK — Consent status returned (REQUESTED / GRANTED / DENIED).",
+        "400 Bad Request — Both patientId and consentRequestId omitted.",
+        "404 Not Found — No consent request found in DB for that patientId or consentRequestId.",
+        "405 Method Not Allowed — Called with GET instead of POST."
+      ]
+    },
+    {
+      "group": "3. Milestone 3 (M3): HIU Consent & Health Information Transfer (APIs 11 to 16 + HIP 1-4)",
+      "apiName": "API 13: Get Consent Artefact Details",
+      "method": "POST",
+      "url": "http://localhost:8000/api/abdm/hiu/consent/artefact",
+      "whyWeHitThisApi": "Retrieves the granted consent artefact's exact permitted hiTypes and dateRange before initiating data transfer.",
+      "prodocRequestBody": {
+        "patientId": "13",
+        "consentArtefactId": "<consentArtefactId_FROM_API_12>"
+      },
+      "pythonResponseBody": {
+        "success": true,
+        "consentArtefactId": "<ARTEFACT_UUID>",
+        "consentArtefact": {
+          "status": "GRANTED",
+          "hiTypes": [
+            "OPConsultation",
+            "Prescription",
+            "DiagnosticReport"
+          ],
+          "dateRange": {
+            "from": "<ISO_UTC>",
+            "to": "<ISO_UTC>"
+          }
+        },
+        "message": "Consent artefact retrieved successfully"
+      },
+      "whatHappensInPython": [
+        "Looks up GRANTED artefact in abha_consent_requests and returns permitted hiTypes and dateRange."
+      ],
+      "abdmApiHitByPython": {
+        "method": "NONE (Reads granted artefact from abha_consent_requests)",
+        "url": null,
+        "requestBody": null,
+        "responseBody": null
+      },
+      "boldAutoMapNote": "Auto-resolves the granted ConsentArtefactId, permitted hiTypes, and dateRange from abha_consent_requests by consentArtefactId or patientId.",
+      "possibleFailures": [
+        "404 No granted consent artefact found: Patient must approve consent in ABHA app first (API 12 must show GRANTED)."
+      ],
+      "httpStatusCodes": [
+        "200 OK — Granted artefact hiTypes and dateRange returned.",
+        "400 Bad Request — Both patientId and consentArtefactId omitted.",
+        "404 Not Found — No GRANTED consent artefact found (approve consent in ABHA app first)."
+      ]
+    },
+    {
+      "group": "3. Milestone 3 (M3): HIU Consent & Health Information Transfer (APIs 11 to 16 + HIP 1-4)",
+      "apiName": "API 14: Request Health Information (HIU)",
+      "method": "POST",
+      "url": "http://localhost:8000/api/abdm/hiu/health-information/request",
+      "whyWeHitThisApi": "Starts a health-information data transfer request using an approved consent artefact and generates ephemeral Curve25519 Fidelius ECDH keys for end-to-end encryption.",
+      "prodocRequestBody": {
+        "patientId": "7"
+      },
+      "pythonResponseBody": {
+        "success": true,
+        "status": "REQUESTED",
+        "patientId": 13,
+        "consentArtefactId": "<ARTEFACT_UUID>",
+        "transactionId": "<TRANSFER_TXN_UUID>",
+        "requestId": "<REQUEST_UUID>",
+        "dataPushUrl": "http://localhost:8000/api/abdm/hiu/data/push",
+        "gatewayStatus": "LOCAL_ONLY",
+        "keyMaterial": {
+          "cryptoAlg": "ECDH",
+          "curve": "Curve25519",
+          "dhPublicKey": {
+            "expiry": "<ISO_UTC>",
+            "parameters": "Curve25519/32byte random key",
+            "keyValue": "<BASE64_PUBLIC_KEY>"
+          },
+          "nonce": "<BASE64_32_BYTE_NONCE>"
+        },
+        "message": "Health information request submitted successfully with Fidelius key material"
+      },
+      "whatHappensInPython": [
+        "Auto-resolves latest GRANTED consent artefact from abha_consent_requests.",
+        "Generates Curve25519 keypair + 32-byte nonce via crypto_fidelius.generate_keypair() and saves private key in RAM & abha_otp_sessions (HIU_KEY:{txnId}).",
+        "Saves REQUESTED transfer in abha_health_information_transfers (with DataPushUrl migration protection).",
+        "If dataPushUrl starts with https:// (ngrok/public), also forwards hiRequest to ABDM /data-flow/v3/health-information/request."
+      ],
+      "abdmApiHitByPython": {
+        "method": "POST (when dataPushUrl is https://)",
+        "url": "https://dev.abdm.gov.in/api/hiecm/data-flow/v3/health-information/request",
+        "requestBody": {
+          "hiRequest": {
+            "consent": {
+              "id": "<ARTEFACT_UUID>"
+            },
+            "dateRange": {
+              "from": "<ISO_UTC>",
+              "to": "<ISO_UTC>"
+            },
+            "dataPushUrl": "https://<ngrok>/api/abdm/hiu/data/push",
+            "keyMaterial": {
+              "cryptoAlg": "ECDH",
+              "curve": "Curve25519",
+              "dhPublicKey": {
+                "expiry": "<ISO_UTC>",
+                "parameters": "Curve25519/32byte random key",
+                "keyValue": "<PUB_KEY>"
+              },
+              "nonce": "<NONCE>"
+            }
+          }
+        },
+        "responseBody": {
+          "http_status": "202 Accepted"
+        }
+      },
+      "boldAutoMapNote": "Auto-resolves the patient's latest GRANTED consentArtefactId + dateRange from MySQL, auto-generates HIU Curve25519 keypair + nonce, persists decryption private key in RAM + abha_otp_sessions (HIU_KEY:{txnId}), auto-sets dataPushUrl, and forwards hiRequest to ABDM if dataPushUrl is HTTPS.",
+      "possibleFailures": [
+        "400 patientId is required: missing patientId.",
+        "400 No approved consent artefact found for patient: Complete API 11 -> ABHA app approve -> API 12 (GRANTED) first."
+      ],
+      "httpStatusCodes": [
+        "200 OK — HIU Fidelius keypair & transactionId created (status: REQUESTED).",
+        "400 Bad Request — Missing patientId or no approved (GRANTED) consent artefact exists for this patient."
+      ]
+    },
+    {
+      "group": "3. Milestone 3 (M3): HIU Consent & Health Information Transfer (APIs 11 to 16 + HIP 1-4)",
+      "apiName": "HIP 1/4: Consent HIP on notify",
+      "method": "POST",
+      "url": "http://localhost:8000/api/abdm/hip/consent/on-notify",
+      "aliasUrls": [
+        "http://localhost:8000/api/hiecm/consent/v3/request/hip/on-notify",
+        "http://localhost:8000/api/v3/consent/request/hip/notify"
+      ],
+      "whyWeHitThisApi": "Receives ABDM's granted consent notification to HIP and sends /hip/on-notify acknowledgment back to ABDM Gateway.",
+      "prodocRequestBody": {
+        "patientId": "13",
+        "consentId": "<consentArtefactId_OPTIONAL_AUTO_RESOLVED>"
+      },
+      "pythonResponseBody": {
+        "success": true,
+        "status": "ACKNOWLEDGED",
+        "consentId": "<CONSENT_ARTEFACT_UUID>",
+        "requestId": "<ABDM_REQUEST_ID>",
+        "patientId": "13",
+        "gatewayStatus": "HTTP_202",
+        "message": "Consent notification acknowledged successfully to ABDM Gateway"
+      },
+      "whatHappensInPython": [
+        "Handles both ABDM webhook {notification:{consentId, consentDetail}} + REQUEST-ID header and manual ProDoc {patientId}.",
+        "Saves HIP consent context (HIP_CONSENT:{cid}) and updates abha_consent_requests Status='GRANTED'.",
+        "POSTs acknowledgement to ABDM /consent/v3/request/hip/on-notify via abdm_http_request()."
+      ],
+      "abdmApiHitByPython": {
+        "method": "POST",
+        "url": "https://dev.abdm.gov.in/api/hiecm/consent/v3/request/hip/on-notify",
+        "requestBody": {
+          "acknowledgement": {
+            "status": "OK",
+            "consentId": "<CONSENT_ARTEFACT_UUID>"
+          },
+          "response": {
+            "requestId": "<ABDM_REQUEST_ID>"
+          }
+        },
+        "responseBody": {
+          "http_status": "202 Accepted"
+        }
+      },
+      "boldAutoMapNote": "Handles BOTH ABDM Gateway's inbound {notification:{consentId, consentDetail}} + REQUEST-ID header AND manual {patientId} calls; auto-resolves patientId from abhaAddress, stores HIP_CONSENT:{cid}, auto-picks ConsentArtefactIds[0] (not ConsentRequestId), and marks consent GRANTED.",
+      "possibleFailures": [
+        "400 consentId or patientId is required: neither patientId nor notification.consentId present.",
+        "gatewayStatus HTTP_400: sent random/mismatched consentId or requestId that ABDM Gateway did not issue (ensure ABDM /hip/notify webhook reached server or pass real artefact consentId)."
+      ],
+      "httpStatusCodes": [
+        "200 OK — Consent notification acknowledged (upstream ABDM returns 202 Accepted, or gatewayStatus=HTTP_400 on mismatched IDs).",
+        "400 Bad Request — Both consentId and patientId missing."
+      ]
+    },
+    {
+      "group": "3. Milestone 3 (M3): HIU Consent & Health Information Transfer (APIs 11 to 16 + HIP 1-4)",
+      "apiName": "HIP 2/4: HIP Health Information Response (on-request)",
+      "method": "POST",
+      "url": "http://localhost:8000/api/abdm/hip/health-information/on-request",
+      "aliasUrls": [
+        "http://localhost:8000/api/hiecm/data-flow/v3/health-information/hip/on-request",
+        "http://localhost:8000/api/v3/hip/health-information/request"
+      ],
+      "whyWeHitThisApi": "Receives HIU data request routed by ABDM Gateway, captures external keyMaterial/dataPushUrl, and acknowledges sessionStatus='ACKNOWLEDGED' back to ABDM.",
+      "prodocRequestBody": {
+        "patientId": "13",
+        "transactionId": "<transactionId_FROM_API_14>"
+      },
+      "pythonResponseBody": {
+        "success": true,
+        "status": "ACKNOWLEDGED",
+        "transactionId": "<TRANSFER_TXN_UUID>",
+        "requestId": "<REQUEST_UUID>",
+        "gatewayStatus": "HTTP_202",
+        "message": "Health information request acknowledged successfully to ABDM Gateway"
+      },
+      "whatHappensInPython": [
+        "Resolves transactionId & requestId from hiRequest / headers / abha_health_information_transfers.",
+        "Persists external HIU keyMaterial & dataPushUrl if inbound from ABDM Gateway.",
+        "POSTs sessionStatus=ACKNOWLEDGED to ABDM /data-flow/v3/health-information/hip/on-request."
+      ],
+      "abdmApiHitByPython": {
+        "method": "POST",
+        "url": "https://dev.abdm.gov.in/api/hiecm/data-flow/v3/health-information/hip/on-request",
+        "requestBody": {
+          "hiRequest": {
+            "transactionId": "<TRANSFER_TXN_UUID>",
+            "sessionStatus": "ACKNOWLEDGED"
+          },
+          "response": {
+            "requestId": "<REQUEST_UUID>"
+          }
+        },
+        "responseBody": {
+          "http_status": "202 Accepted"
+        }
+      },
+      "boldAutoMapNote": "Captures inbound ABDM REQUEST-ID header + external hiRequest.keyMaterial + hiRequest.dataPushUrl, or auto-resolves transactionId & requestId from abha_health_information_transfers (API 14) when called with {patientId}.",
+      "possibleFailures": [
+        "400 transactionId or patientId is required: both omitted.",
+        "gatewayStatus HTTP_400: API 14 transactionId was local-only (not registered via HTTPS /health-information/request) or mismatched ABDM requestId."
+      ],
+      "httpStatusCodes": [
+        "200 OK — Health info request acknowledged (upstream ABDM returns 202 Accepted, or gatewayStatus=HTTP_400 on unregistered local txnId).",
+        "400 Bad Request — Both transactionId and patientId missing."
+      ]
+    },
+    {
+      "group": "3. Milestone 3 (M3): HIU Consent & Health Information Transfer (APIs 11 to 16 + HIP 1-4)",
+      "apiName": "HIP 3/4: Calling Data Push URL (FHIR Bundle + Fidelius Encrypt & Send)",
+      "method": "POST",
+      "url": "http://localhost:8000/api/abdm/hip/data/push-send",
+      "aliasUrls": [
+        "http://localhost:8000/api/abdm/hip/data-transfer/send"
+      ],
+      "whyWeHitThisApi": "Builds an NRCeS ABDM FHIR R4 Document Bundle for each clinical record, encrypts it with Fidelius Curve25519 + AES-GCM, and pushes it directly to the HIU's dataPushUrl.",
+      "prodocRequestBody": {
+        "patientId": "13",
+        "transactionId": "<transactionId_FROM_API_14>",
+        "records": [
+          {
+            "careContextReference": "OPD-2026-001",
+            "hiType": "OPConsultation",
+            "title": "OPD Consultation - Dr. Sharma",
+            "date": "2026-12-03",
+            "content": {
+              "doctor": "Dr. Sharma",
+              "diagnosis": "Viral Fever",
+              "medications": [
+                "Paracetamol 500mg BD"
+              ],
+              "vitals": {
+                "Temperature": "101 F"
+              },
+              "notes": "Rest and hydration"
+            }
+          }
+        ]
+      },
+      "pythonResponseBody": {
+        "success": true,
+        "patientId": 13,
+        "transactionId": "<TRANSFER_TXN_UUID>",
+        "status": "COMPLETED",
+        "dataPushUrl": "http://localhost:8000/api/abdm/hiu/data/push",
+        "deliveryStatus": "DELIVERED_IN_PROCESS",
+        "recordsPushed": 1,
+        "records": [
+          {
+            "recordId": "REC-XXXXX",
+            "title": "OPD Consultation - Dr. Sharma",
+            "hiType": "OPConsultation",
+            "careContextReference": "OPD-2026-001",
+            "fideliusEncrypted": true,
+            "checksum": "<SHA256>",
+            "fhirBundle": {
+              "resourceType": "Bundle",
+              "type": "document",
+              "entry": [
+                "..."
+              ]
+            }
+          }
+        ],
+        "keyMaterial": {
+          "cryptoAlg": "ECDH",
+          "curve": "Curve25519",
+          "dhPublicKey": {
+            "keyValue": "<HIP_PUBLIC_KEY>"
+          },
+          "nonce": "<HIP_NONCE>"
+        },
+        "endpointCalled": "Calling Data push URL",
+        "message": "HIP successfully transferred 1 medical records encrypted via Fidelius"
+      },
+      "whatHappensInPython": [
+        "Loads records from request body or DB (abha_health_records / abha_care_contexts) + patient demographics.",
+        "Builds NRCeS FHIR R4 Document Bundle via fhir_builder.build_abdm_fhir_bundle() (Composition, Patient, Practitioner, Organization, Encounter, Condition/MedicationRequest/Observation/DiagnosticReport).",
+        "Generates HIP Curve25519 keys, fetches HIU public key + nonce, encrypts bundle via crypto_fidelius.encrypt_health_data().",
+        "POSTs encrypted bundle + keyMaterial to dataPushUrl (in-process receive_data_push if local, or HTTP POST if external); receive_data_push decrypts and marks transfer COMPLETED."
+      ],
+      "abdmApiHitByPython": {
+        "method": "POST (Direct HIP -> HIU dataPushUrl, not through ABDM Gateway)",
+        "url": "<dataPushUrl (e.g. http://localhost:8000/api/abdm/hiu/data/push or external HIU URL)>",
+        "requestBody": {
+          "pageNumber": 0,
+          "pageCount": 1,
+          "transactionId": "<TRANSFER_TXN_UUID>",
+          "patientId": "13",
+          "entries": [
+            {
+              "content": "<AES_GCM_ENCRYPTED_FHIR_BUNDLE_B64>",
+              "media": "application/fhir+json",
+              "checksum": "<SHA256_HEX>",
+              "careContextReference": "OPD-2026-001",
+              "hiType": "OPConsultation",
+              "display": "OPD Consultation - Dr. Sharma"
+            }
+          ],
+          "keyMaterial": {
+            "cryptoAlg": "ECDH",
+            "curve": "Curve25519",
+            "dhPublicKey": {
+              "expiry": "<ISO_UTC>",
+              "parameters": "Curve25519/32byte random key",
+              "keyValue": "<HIP_PUB_KEY>"
+            },
+            "nonce": "<HIP_NONCE>"
+          }
+        },
+        "responseBody": {
+          "status": "OK",
+          "transactionId": "<TRANSFER_TXN_UUID>",
+          "transferStatus": "COMPLETED",
+          "recordsReceived": 1
+        }
+      },
+      "boldAutoMapNote": "If 'records' or 'dataPushUrl' are omitted, auto-loads records from abha_health_records/abha_care_contexts + patient demographics from DB, auto-builds an NRCeS ABDM FHIR R4 Document Bundle (Composition + Patient + Practitioner + Encounter + Condition/MedicationRequest/Observation/DiagnosticReport), auto-loads HIU Curve25519 keys from RAM/DB, encrypts via AES-GCM, pushes to dataPushUrl (in-process if local), decrypts, and marks transfer COMPLETED.",
+      "possibleFailures": [
+        "400 patientId or valid transactionId is required.",
+        "400 No records provided and no registered health records or care contexts found: pass records[] or run API 8 first.",
+        "422 Data integrity check failed: Fidelius AES-GCM tag/key mismatch (e.g. wrong/corrupted transactionId or mismatched HIU keypair)."
+      ],
+      "httpStatusCodes": [
+        "200 OK — FHIR R4 Bundle built, encrypted, pushed, decrypted, and transfer marked COMPLETED.",
+        "400 Bad Request — Missing patientId/transactionId or no records/care contexts found for patient.",
+        "422 Unprocessable Entity — Fidelius AES-GCM decryption/integrity tag check failed on receiver."
+      ]
+    },
+    {
+      "group": "3. Milestone 3 (M3): HIU Consent & Health Information Transfer (APIs 11 to 16 + HIP 1-4)",
+      "apiName": "HIP 4/4: HIP Data Flow Notification Request",
+      "method": "POST",
+      "url": "http://localhost:8000/api/abdm/hip/health-information/notify",
+      "aliasUrls": [
+        "http://localhost:8000/api/hiecm/data-flow/v3/health-information/notify"
+      ],
+      "whyWeHitThisApi": "Informs ABDM Gateway that the HIP has finished delivering the health records for each careContextReference.",
+      "prodocRequestBody": {
+        "patientId": "13",
+        "transactionId": "<transactionId_FROM_API_14>",
+        "consentId": "<consentArtefactId_FROM_API_12>"
+      },
+      "pythonResponseBody": {
+        "success": true,
+        "status": "TRANSFERRED",
+        "transactionId": "<TRANSFER_TXN_UUID>",
+        "consentId": "<CONSENT_ARTEFACT_UUID>",
+        "gatewayStatus": "HTTP_202",
+        "message": "HIP data flow notification sent successfully to ABDM Gateway"
+      },
+      "whatHappensInPython": [
+        "Resolves transactionId, consentId, and delivered careContextReferences from DB.",
+        "Updates transfer status to COMPLETED and posts statusNotification (sessionStatus='TRANSFERRED', hipId, statusResponses) to ABDM Gateway."
+      ],
+      "abdmApiHitByPython": {
+        "method": "POST",
+        "url": "https://dev.abdm.gov.in/api/hiecm/data-flow/v3/health-information/notify",
+        "requestBody": {
+          "notification": {
+            "consentId": "<CONSENT_ARTEFACT_UUID>",
+            "transactionId": "<TRANSFER_TXN_UUID>",
+            "doneAt": "<ISO_UTC>",
+            "notifier": {
+              "type": "HIP",
+              "id": "<HIP_ID>"
+            },
+            "statusNotification": {
+              "sessionStatus": "TRANSFERRED",
+              "hipId": "<HIP_ID>",
+              "statusResponses": [
+                {
+                  "careContextReference": "OPD-2026-001",
+                  "hiStatus": "OK",
+                  "description": "Data delivered successfully"
+                }
+              ]
+            }
+          }
+        },
+        "responseBody": {
+          "http_status": "202 Accepted"
+        }
+      },
+      "boldAutoMapNote": "Auto-resolves transactionId, consentArtefactId, and delivered careContextReferences from DB/session, wraps statusResponses inside statusNotification with hipId, and marks transfer COMPLETED.",
+      "possibleFailures": [
+        "400 transactionId, consentId, or patientId is required.",
+        "gatewayStatus HTTP_400: ABDM Gateway only accepts /notify for transactionIds originated on ABDM Gateway (via HTTPS /health-information/request)."
+      ],
+      "httpStatusCodes": [
+        "200 OK — Notification sent (upstream ABDM returns 202 Accepted, or gatewayStatus=HTTP_400 on local-only txnId).",
+        "400 Bad Request — Missing transactionId, consentId, and patientId."
+      ]
+    },
+    {
+      "group": "3. Milestone 3 (M3): HIU Consent & Health Information Transfer (APIs 11 to 16 + HIP 1-4)",
+      "apiName": "API 15: Get Health Information Transfer Status",
+      "method": "POST",
+      "url": "http://localhost:8000/api/abdm/hiu/health-information/status",
+      "whyWeHitThisApi": "Checks whether the encrypted data push from HIP has completed (REQUESTED -> IN_PROGRESS -> COMPLETED) before listing records.",
+      "prodocRequestBody": {
+        "patientId": "13",
+        "transactionId": "<transactionId_FROM_API_14>"
+      },
+      "pythonResponseBody": {
+        "success": true,
+        "transactionId": "<TRANSFER_TXN_UUID>",
+        "patientId": 13,
+        "status": "COMPLETED",
+        "receivedAt": "<ISO_UTC>",
+        "recordCount": 1,
+        "message": "Health information transfer status retrieved successfully"
+      },
+      "whatHappensInPython": [
+        "Queries get_health_information_transfer() (MySQL abha_health_information_transfers + in-memory health_info_transfers cache)."
+      ],
+      "abdmApiHitByPython": {
+        "method": "NONE (Local transfer tracking updated by /api/abdm/hiu/data/push)",
+        "url": null,
+        "requestBody": null,
+        "responseBody": null
+      },
+      "boldAutoMapNote": "Auto-maps transfer lookup by transactionId, requestId, or latest row for patientId across MySQL (auto-migrating missing DataPushUrl column if needed) and in-memory health_info_transfers cache.",
+      "possibleFailures": [
+        "404 No health transfer record found: API 14 was never called for that patientId, or a literal placeholder like '<transactionId_FROM_STEP_4>' was sent instead of the real UUID.",
+        "status=REQUESTED instead of COMPLETED: Step HIP 3/4 (push-send / data-transfer/send) has not been executed yet."
+      ],
+      "httpStatusCodes": [
+        "200 OK — Transfer status returned (REQUESTED / IN_PROGRESS / COMPLETED / FAILED).",
+        "400 Bad Request — Both patientId and transactionId omitted.",
+        "404 Not Found — No transfer record found in DB (run API 14 first, or check valid patientId/transactionId).",
+        "405 Method Not Allowed — Called with GET instead of POST."
+      ]
+    },
+    {
+      "group": "3. Milestone 3 (M3): HIU Consent & Health Information Transfer (APIs 11 to 16 + HIP 1-4)",
+      "apiName": "API 16: List Received Health Records",
+      "method": "POST",
+      "url": "http://localhost:8000/api/abdm/hiu/patients/records",
+      "whyWeHitThisApi": "Returns the decrypted clinical health records and FHIR R4 Bundles once transfer status is COMPLETED.",
+      "prodocRequestBody": {
+        "patientId": "13",
+        "transactionId": "<transactionId_FROM_API_14>"
+      },
+      "pythonResponseBody": {
+        "success": true,
+        "patientId": 13,
+        "transactionId": "<TRANSFER_TXN_UUID>",
+        "status": "COMPLETED",
+        "records": [
+          {
+            "recordId": "REC-XXXXX",
+            "hiType": "OPConsultation",
+            "date": "2026-12-03",
+            "sourceHipId": "<HIP_ID>",
+            "display": "OPD Consultation - Dr. Sharma",
+            "status": "AVAILABLE",
+            "data": {
+              "careContextReference": "OPD-2026-001",
+              "fhirBundle": {
+                "resourceType": "Bundle"
+              }
+            },
+            "fhirBundle": {
+              "resourceType": "Bundle",
+              "type": "document",
+              "entry": [
+                "<Composition, Patient, Practitioner, Organization, Encounter, Condition/MedicationRequest/...>"
+              ]
+            }
+          }
+        ],
+        "totalRecords": 1,
+        "message": "Health records retrieved successfully"
+      },
+      "whatHappensInPython": [
+        "Verifies transfer Status == COMPLETED in abha_health_information_transfers.",
+        "Queries abha_health_records including DataJson and parses data + fhirBundle."
+      ],
+      "abdmApiHitByPython": {
+        "method": "NONE (Reads decrypted FHIR Bundles from MySQL abha_health_records)",
+        "url": null,
+        "requestBody": null,
+        "responseBody": null
+      },
+      "boldAutoMapNote": "Auto-resolves latest transactionId by patientId if omitted, verifies transfer Status == COMPLETED, queries DataJson from abha_health_records, and parses structured data + fhirBundle for Postman/ProDoc.",
+      "possibleFailures": [
+        "status=NOT_REQUESTED: API 14 not executed for this patientId.",
+        "status=REQUESTED / IN_PROGRESS with records=[]: Data transfer not completed yet (run HIP 3/4 push-send first)."
+      ],
+      "httpStatusCodes": [
+        "200 OK — Returns NOT_REQUESTED / REQUESTED (empty records) or COMPLETED with decrypted fhirBundle records.",
+        "400 Bad Request — Both patientId and transactionId omitted.",
+        "405 Method Not Allowed — Called with GET instead of POST."
+      ]
+    }
+  ],
+  "topBoldNote": "CRITICAL MIDDLEWARE DESIGN RULE (PRODOC -> PYTHON AUTO-MAPPING): ProDoc NEVER manages ABDM OAuth Bearer tokens, ABDM RSA-2048 public certificates, Fidelius Curve25519 keypairs, citizen X-tokens/R-tokens, 180-day X-Link-Tokens, or FHIR R4 Bundle schemas. ProDoc only sends internal hospital fields (patientId, mobile/Aadhaar/OTP, careContexts, or clinicalData); Python automatically resolves, encrypts, caches, refreshes, promotes TMP-* IDs, builds FHIR R4 Bundles, and delivers webhooks.",
+  "pythonServerWorking": {
+    "howRequestIsReceived": [
+      "FastAPI ASGI Server (main.py) listens on 0.0.0.0:8000 (reachable by ProDoc/Postman on localhost/LAN and ABDM Gateway callbacks via ngrok).",
+      "audit_logging_middleware intercepts every incoming request (except dashboard/polling paths), extracts patientId and abhaAddress, measures execution latency, and writes full request + response JSON to MySQL table abha_api_logs.",
+      "FastAPI / Pydantic models (routes_abdm.py) validate JSON bodies with extra='allow' or field aliases (e.g., patientId/regNo, ABHAAddress/abhaAddress, flat vs nested NHA patient arrays)."
+    ],
+    "howRequestIsProcessed": [
+      "1. Global Session & Auto-Retry (abdm_client.py): get_access_token() caches GLOBAL_ACCESS_TOKEN; abdm_http_request() and send_to_abdm() detect Gateway HTTP 401 expiry, regenerate the token, and replay the request transparently.",
+      "2. Citizen Token & Refresh (abha_service.py): M1 citizen calls attach citizen X-token. When ABDM returns ABDM-1006 (X-token expired), _refresh_m1_x_token() uses the stored R-token (refreshToken) to mint a new X-token, persists it, and retries (falling back to cached card/QR/profile if refresh is rejected).",
+      "3. Cryptography (crypto_abdm.py & crypto_fidelius.py): M1 Aadhaar/OTP/index values are encrypted with ABDM's RSA-2048 public cert (OAEP-SHA1); M3 health transfers generate Curve25519 ECDH keypairs + 32-byte nonces and encrypt/decrypt FHIR Bundles with HKDF-SHA256 + AES-GCM + SHA-256 checksum.",
+      "4. FHIR R4 Bundle & Persistence (fhir_builder.py & store.py): build_abdm_fhir_bundle() converts clinical JSON into NRCeS Document Bundles (Composition + Patient + Practitioner + Organization + Encounter + clinical resources). store.py initializes MySQL/SQLite tables on startup and runs _ensure_table_columns() to auto-add evolved columns (e.g. DataPushUrl).",
+      "5. Async Webhooks (webhook_reader.py): Inbound ABDM callbacks (/api/v3/hip/token/on-generate-token, /on-carecontext, /hiu/consent/request/notify, /discover, /init, /confirm, /consent/request/hip/notify) match echoed REQUEST-ID / abhaAddress and immediately unblock waiting API calls or update DB status."
+    ],
+    "autoMappingSummary": [
+      {
+        "field": "patientId (TMP-* Promotion)",
+        "howAutoMapped": "API 1 / API 3 Stage A issue provisional TMP-* IDs when patientId is omitted/null. Calling API 4, OPD Link, or API 8 with real patientId + tempPatientId (or matching ABHA) invokes promote_temp_patient_id(), migrating all MySQL tables & caches atomically."
+      },
+      {
+        "field": "OTP & Search Sessions (txnId / searchTxnId / otpTxnId / verificationId)",
+        "howAutoMapped": "Saved in m1_searches, m1_enrolments, m1_otp_txns, and MySQL abha_otp_sessions keyed by txnId, patientId, mobile, and ABHANumber. Later stages auto-pick the latest session by patientId if IDs are omitted."
+      },
+      {
+        "field": "180-Day linkToken (X-Link-Token)",
+        "howAutoMapped": "_find_cached_link_token() checks request body -> link_tokens RAM -> MySQL abha_tokens -> abha_patient_mapping.LinkToken case-insensitively by abhaAddress. Even if ProDoc patientId changes, passing abhaAddress reuses the saved 180-day token; if missing/expired, Python auto-calls ABDM /generate-token."
+      },
+      {
+        "field": "Citizen X-token & R-token",
+        "howAutoMapped": "Saved per patientId AND abhaAddress in abha_tokens after API 2 / API 3 Stage C / OPD verify; auto-refreshed via R-token when ABDM returns ABDM-1006."
+      },
+      {
+        "field": "Consent & Data Transfer (consentArtefactId / transactionId / dataPushUrl / keyMaterial)",
+        "howAutoMapped": "API 14 auto-resolves the latest GRANTED ConsentArtefactId & dateRange for patientId and persists HIU Fidelius keys in RAM + HIU_KEY:{txnId} so --reload restarts never lose decryption keys before Step HIP 3/4."
+      },
+      {
+        "field": "User-Initiated Linking (linkRefNumber)",
+        "howAutoMapped": "/hip/patient/care-context/discover saves USER_INIT_TXN:{txnId}; /init saves patient + selected careContexts under USER_INIT_LINK:{linkRef}; /confirm extracts confirmation.linkRefNumber and confirms only those exact selected careContexts."
+      }
+    ],
+    "everyFailureExplained": [
+      {
+        "error": "HTTP 401 Invalid Credentials / Gateway Token Expired",
+        "cause": "ABDM Gateway accessToken expired (20-min TTL).",
+        "resolution": "abdm_http_request() and send_to_abdm() automatically invalidate GLOBAL_ACCESS_TOKEN, fetch a fresh token, and retry once."
+      },
+      {
+        "error": "HTTP 400 ABDM-1006 / ABDM-1007 (X-token expired)",
+        "cause": "Citizen X-token expired (~15-30 min TTL on ABDM).",
+        "resolution": "_refresh_m1_x_token() automatically calls /profile/account/request/token (or PHR token refresh) with R-token and retries. If R-token is missing/expired too, returns cached profile/card/QR if previously saved, else asks to re-verify OTP."
+      },
+      {
+        "error": "HTTP 202 Accepted on M1 Card/QR GET",
+        "cause": "ABDM M1 /qrCode and /abha-card return binary PNG bytes with status 202 Accepted instead of 200 OK.",
+        "resolution": "_m1_get_first_200() accepts all 2xx statuses (200 <= status_code < 300) and encodes binary bytes to Base64."
+      },
+      {
+        "error": "HTTP 400 ABDM-1092 Duplicate Link token request",
+        "cause": "ABDM already issued an active 180-day linkToken for (HIP_ID, abhaAddress) earlier (e.g. on another DB/PC), so ABDM refuses generating another.",
+        "resolution": "Pass the saved 'linkToken' in API 8 body, sync abha_tokens/abha_patient_mapping rows from DB, or test with a fresh abhaAddress."
+      },
+      {
+        "error": "HTTP 400 ABDM-9999 Invalid reference number on /confirm",
+        "cause": "Gateway /confirm sends only confirmation{token, linkRefNumber} without patient[]; earlier code sent empty referenceNumber=''.",
+        "resolution": "Fixed: /init now saves patient + careContexts keyed by USER_INIT_LINK:{linkRef}, and /confirm restores them cleanly."
+      },
+      {
+        "error": "HTTP 404 No health transfer record found / Unknown column 'DataPushUrl'",
+        "cause": "API 14 not run yet, literal '<transactionId_FROM_STEP_4>' placeholder sent, or legacy MySQL table lacked DataPushUrl column.",
+        "resolution": "store._ensure_table_columns() auto-adds DataPushUrl via ALTER TABLE on startup/error + in-memory cache fallback; always pass real patientId and UUID from API 14."
+      },
+      {
+        "error": "HTTP 400 No approved consent artefact found (API 14)",
+        "cause": "Patient has not approved Consent Request (API 11) in ABHA app yet.",
+        "resolution": "Approve consent in ABHA app and verify API 12 returns status='GRANTED' before calling API 14."
+      },
+      {
+        "error": "HTTP 422 Data integrity check failed (Fidelius)",
+        "cause": "Encrypted payload tampered, corrupted transactionId, or mismatched HIU Curve25519 private key/nonce.",
+        "resolution": "Ensure API 14 was run cleanly for that transactionId (keys persist in HIU_KEY:{txnId}) before running HIP 3/4 push-send."
+      },
+      {
+        "error": "HTTP 400 on /api/v3/consent/request/hip/notify or gatewayStatus HTTP_400 on HIP callbacks",
+        "cause": "Earlier code ignored notification.consentId & REQUEST-ID headers or sent local-only transactionIds to ABDM Gateway.",
+        "resolution": "Fixed: /hip/notify now parses notification.consentId + REQUEST-ID headers, /hip/health-information/notify nests statusResponses under statusNotification, and API 14 forwards hiRequest to ABDM when dataPushUrl is HTTPS (ngrok)."
+      }
+    ]
+  },
+  "httpStatusCodesGuide": [
+    {
+      "code": "200 OK",
+      "meaning": "Request processed successfully (Standard HTTP Success)",
+      "whenItOccurs": "ProDoc -> Python call succeeded and JSON response is returned (check 'success': true/false and 'status'). Note: M1 APIs 5/6/7 also return HTTP 200 with success=false + abdmStatus when citizen X-token fails after R-token retry."
+    },
+    {
+      "code": "202 Accepted",
+      "meaning": "Accepted for asynchronous processing / Binary M1 response",
+      "whenItOccurs": "ABDM Gateway accepted an async V3 request (/generate-token, /link/carecontext, /consent/request/init, /hip/on-notify, /on-request, /notify) and will push the outcome to webhook. Also returned by ABDM M1 /qrCode & /abha-card with binary PNG/PDF bytes."
+    },
+    {
+      "code": "400 Bad Request",
+      "meaning": "Bad Request (Invalid or missing input / ABDM business rejection)",
+      "whenItOccurs": "Missing required JSON fields (patientId, otp, aadhaarNumber, careContexts, hiTypes), wrong OTP/Aadhaar, no granted consent artefact for API 14, or ABDM errors like ABDM-1006 (X-token expired), ABDM-1092 (Duplicate link token), ABDM-9999 (Invalid reference number)."
+    },
+    {
+      "code": "401 Unauthorized",
+      "meaning": "Unauthorized (Expired or invalid ABDM Gateway Bearer token)",
+      "whenItOccurs": "GLOBAL_ACCESS_TOKEN expired (20-min TTL) or invalid ABDM client credentials. Python automatically invalidates the token, generates a fresh accessToken, and retries once."
+    },
+    {
+      "code": "404 Not Found",
+      "meaning": "Not Found (Missing route or DB record)",
+      "whenItOccurs": "Typo/extra newline in URL path (e.g. /register%0Ajson), or no record exists yet in DB (API 12 consent not found, API 13 granted artefact not found, API 15 no transfer found for patientId/transactionId)."
+    },
+    {
+      "code": "405 Method Not Allowed",
+      "meaning": "Wrong HTTP Method (e.g. GET instead of POST)",
+      "whenItOccurs": "Calling a POST-only endpoint with GET (e.g. opening http://localhost:8000/api/abdm/hiu/data/push or POST-only ProDoc routes in a web browser)."
+    },
+    {
+      "code": "422 Unprocessable Entity",
+      "meaning": "Validation Error or Fidelius Decryption Integrity Failure",
+      "whenItOccurs": "FastAPI/Pydantic rejects malformed JSON, missing request body, or wrong field type; or /api/abdm/hiu/data/push fails Fidelius Curve25519 + AES-GCM tag verification."
+    },
+    {
+      "code": "429 Too Many Requests",
+      "meaning": "Rate Limit Exceeded on ABDM Sandbox",
+      "whenItOccurs": "Too many OTP / search / token requests sent to ABDM within a short window; wait briefly before retrying."
+    },
+    {
+      "code": "500 Internal Server Error",
+      "meaning": "Unexpected Middleware Server Error",
+      "whenItOccurs": "Unhandled runtime exception in Python or unexpected environment/crypto failure (check uvicorn terminal logs)."
+    },
+    {
+      "code": "502 Bad Gateway",
+      "meaning": "Upstream ABDM Gateway Error or Unreachable",
+      "whenItOccurs": "ABDM /sessions authentication failed, ABDM public certificate fetch failed, or ABDM returned an unexpected non-JSON response without expected fields (like missing txnId)."
+    }
+  ]
+}

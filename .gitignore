@@ -2,4 +2,9 @@
 __pycache__/
 *.py[cod]
 .vscode/
+*_cache.json
+webhook_callbacks_cache.json
+*.db
+*.sqlite*
+*.zip
 

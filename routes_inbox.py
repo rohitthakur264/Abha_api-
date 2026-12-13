@@ -1465,11 +1465,20 @@ async function clearInboxAll(btn){
 }
 
 async function refreshData(force=false){
+  const syncEl = document.getElementById('lastSyncedLabel');
   try {
     const res = await fetch('/api/abdm/notifications/inbox');
-    const data = await res.json();
-    const syncEl = document.getElementById('lastSyncedLabel');
+    const data = await res.json().catch(() => ({}));
+    if(!res.ok){
+      const errMsg = (data && (data.detail || data.message)) || ('HTTP ' + res.status);
+      if(syncEl){
+        syncEl.style.color = '#b91c1c';
+        syncEl.textContent = 'Inbox sync error: ' + errMsg;
+      }
+      return;
+    }
     if(syncEl){
+      syncEl.style.color = '#64748b';
       const t = new Date().toLocaleTimeString('en-IN',{timeZone:'Asia/Kolkata',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:true});
       syncEl.textContent = `Last synced: ${t} IST`;
     }
@@ -1484,6 +1493,10 @@ async function refreshData(force=false){
     renderData();
   } catch(e) {
     console.error("Error refreshing inbox:", e);
+    if(syncEl){
+      syncEl.style.color = '#b91c1c';
+      syncEl.textContent = 'Inbox connection error: ' + e;
+    }
   }
 }
 
@@ -1940,10 +1953,10 @@ function renderData(){
 
   // 3. Render Completed
   const cList = document.getElementById('completedList');
-  if((d.completedRequests||[]).length === 0){
+  if(cArr.length === 0){
     cList.innerHTML = `<div class="empty-state"><h3>No completed history yet</h3></div>`;
   } else {
-    cList.innerHTML = d.completedRequests.map((c, idx)=>{
+    cList.innerHTML = cArr.map((c, idx)=>{
       const isDecision = Boolean(c.isPatientDecision || ['DENIED','REVOKED','EXPIRED'].includes((c.status||'').toUpperCase()));
       const badgeCls = isDecision ? 'pending' : 'success';
       const icon = isDecision ? 'ℹ️' : '✅';

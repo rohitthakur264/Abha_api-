@@ -1,0 +1,924 @@
+{
+  "baseUrl": "http://127.0.0.1:8000",
+  "globalSessionNote": "GLOBAL_ACCESS_TOKEN is managed automatically by Python (auto-generated on startup/first call, refreshed before expiry, and auto-retried on 401).",
+  "systemAndBridge": [
+    {
+      "name": "System Health Check",
+      "method": "GET",
+      "url": "http://127.0.0.1:8000/health",
+      "headers": {},
+      "requestBody": null,
+      "expectedResponse": {
+        "ok": true
+      }
+    },
+    {
+      "name": "Inspect Global ABDM Session Token",
+      "method": "GET",
+      "url": "http://127.0.0.1:8000/api/abdm/session/token",
+      "headers": {},
+      "requestBody": null,
+      "expectedResponse": {
+        "status": "ACTIVE",
+        "token_preview": "<JWT_TOKEN>",
+        "expires_in_seconds": 1198
+      }
+    },
+    {
+      "name": "Register Active Bridge / Ngrok URL",
+      "method": "POST",
+      "url": "http://127.0.0.1:8000/register-bridge",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "requestBody": {},
+      "expectedResponse": {
+        "request_id": "8947a695-e5a7-4250-bb09-42eba7111181",
+        "http_status": 202,
+        "immediate_response": "",
+        "bridge_url": "https://<PUBLIC_TUNNEL_HOST>"
+      }
+    }
+  ],
+  "milestone1": [
+    {
+      "name": "M1 API 1 - Enrol Request Aadhaar OTP",
+      "method": "POST",
+      "url": "http://127.0.0.1:8000/api/abdm/patients/register",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "requestBody": {
+        "aadhaarNumber": "123456789012",
+        "mobile": "9876543210",
+        "consent": true
+      },
+      "expectedResponse": {
+        "success": true,
+        "status": "OTP_PENDING",
+        "transactionId": "d92f7b11-1122-4455-8899-aabbccddeeff",
+        "patientId": "TMP-A1B2C3D4",
+        "message": "OTP sent to Aadhaar registered mobile number"
+      }
+    },
+    {
+      "name": "M1 API 2 - Verify Enrolment Aadhaar OTP",
+      "method": "POST",
+      "url": "http://127.0.0.1:8000/api/abdm/patients/verify-otp",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "requestBody": {
+        "transactionId": "d92f7b11-1122-4455-8899-aabbccddeeff",
+        "otp": "123456",
+        "mobile": "9876543210"
+      },
+      "expectedResponse": {
+        "success": true,
+        "status": "ABHA_CREATED",
+        "patientId": "TMP-A1B2C3D4",
+        "ABHANumber": "91-1234-5678-9012",
+        "ABHAAddress": "citizen2026@sbx"
+      }
+    },
+    {
+      "name": "M1 CRT_ABHA_108/109 - Comm Mobile Check / Send OTP",
+      "method": "POST",
+      "url": "http://127.0.0.1:8000/api/abdm/patients/mobile/send-otp",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "requestBody": {
+        "patientId": "TMP-A1B2C3D4",
+        "transactionId": "d92f7b11-1122-4455-8899-aabbccddeeff",
+        "mobile": "9999999999"
+      },
+      "expectedResponse": {
+        "success": true,
+        "verificationRequired": true,
+        "sameAsAadhaarMobile": false,
+        "transactionId": "d92f7b11-1122-4455-8899-aabbccddeeff",
+        "mobile": "9999999999",
+        "message": "OTP sent to ******9999"
+      }
+    },
+    {
+      "name": "M1 CRT_ABHA_109 - Verify Comm Mobile OTP",
+      "method": "POST",
+      "url": "http://127.0.0.1:8000/api/abdm/patients/mobile/verify-otp",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "requestBody": {
+        "transactionId": "d92f7b11-1122-4455-8899-aabbccddeeff",
+        "otp": "123456",
+        "mobile": "9999999999"
+      },
+      "expectedResponse": {
+        "success": true,
+        "status": "MOBILE_VERIFIED",
+        "transactionId": "d92f7b11-1122-4455-8899-aabbccddeeff",
+        "message": "Communication mobile number verified successfully."
+      }
+    },
+    {
+      "name": "M1 CRT_ABHA_112 - Get ABHA Address Suggestions",
+      "method": "GET",
+      "url": "http://127.0.0.1:8000/api/abdm/patients/abha-suggestions?transactionId=d92f7b11-1122-4455-8899-aabbccddeeff",
+      "headers": {},
+      "requestBody": null,
+      "expectedResponse": {
+        "success": true,
+        "transactionId": "d92f7b11-1122-4455-8899-aabbccddeeff",
+        "abhaAddressList": [
+          "citizen.2026@sbx",
+          "citizen_9012@sbx",
+          "citizen2026a@sbx"
+        ],
+        "message": "Suggested ABHA addresses retrieved successfully."
+      }
+    },
+    {
+      "name": "M1 CRT_ABHA_112 - Create Custom ABHA Address",
+      "method": "POST",
+      "url": "http://127.0.0.1:8000/api/abdm/patients/abha-address",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "requestBody": {
+        "transactionId": "d92f7b11-1122-4455-8899-aabbccddeeff",
+        "abhaAddress": "chosenname26@sbx",
+        "preferred": 1
+      },
+      "expectedResponse": {
+        "success": true,
+        "transactionId": "d92f7b11-1122-4455-8899-aabbccddeeff",
+        "healthIdNumber": "91-1234-5678-9012",
+        "preferredAbhaAddress": "chosenname26@sbx",
+        "message": "ABHA address updated successfully."
+      }
+    },
+    {
+      "name": "M1 API 3 Stage A - Search ABHA by Mobile",
+      "method": "POST",
+      "url": "http://127.0.0.1:8000/api/abdm/abha/search",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "requestBody": {
+        "action": "SEARCH",
+        "mobile": "9876543210"
+      },
+      "expectedResponse": {
+        "success": true,
+        "searchTxnId": "s-1122-3344",
+        "patientId": "TMP-1234ABCD",
+        "accounts": [
+          {
+            "index": 1,
+            "ABHANumber": "91-1234-5678-9012",
+            "ABHAAddress": "user@sbx",
+            "name": "Aarav Sharma"
+          }
+        ]
+      }
+    },
+    {
+      "name": "M1 API 3 Stage B - Request Login OTP for Candidate Index",
+      "method": "POST",
+      "url": "http://127.0.0.1:8000/api/abdm/abha/search",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "requestBody": {
+        "action": "REQUEST_OTP",
+        "searchTxnId": "s-1122-3344",
+        "selectedIndex": 1
+      },
+      "expectedResponse": {
+        "success": true,
+        "otpTxnId": "otp-5566-7788",
+        "message": "OTP sent to registered mobile number"
+      }
+    },
+    {
+      "name": "M1 API 3 Stage C - Verify Search Login OTP",
+      "method": "POST",
+      "url": "http://127.0.0.1:8000/api/abdm/abha/search",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "requestBody": {
+        "action": "VERIFY_OTP",
+        "otpTxnId": "otp-5566-7788",
+        "otp": "123456"
+      },
+      "expectedResponse": {
+        "success": true,
+        "verificationId": "VERIF-ABCD1234",
+        "abhaProfile": {
+          "ABHANumber": "91-1234-5678-9012",
+          "ABHAAddress": "user@sbx",
+          "name": "Aarav Sharma",
+          "gender": "M",
+          "dob": "1995-05-05"
+        }
+      }
+    },
+    {
+      "name": "M1 API 4 - Link Verified ABHA to Patient",
+      "method": "POST",
+      "url": "http://127.0.0.1:8000/api/abdm/patients/link-existing",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "requestBody": {
+        "patientId": 11,
+        "verificationId": "VERIF-ABCD1234"
+      },
+      "expectedResponse": {
+        "success": true,
+        "status": "LINKED",
+        "patientId": 11,
+        "isTempPatientId": false,
+        "ABHANumber": "91-1234-5678-9012",
+        "ABHAAddress": "user@sbx",
+        "message": "Existing ABHA linked successfully"
+      }
+    },
+    {
+      "name": "M1 OPD Send OTP - Aadhaar Number Login (VRFY_ABHA_401-405)",
+      "method": "POST",
+      "url": "http://127.0.0.1:8000/api/abdm/register-patient/send-otp",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "requestBody": {
+        "aadhaarNumber": "123456789012"
+      },
+      "expectedResponse": {
+        "success": true,
+        "transactionId": "txn-aad-001",
+        "loginHint": "aadhaar",
+        "otpSystem": "aadhaar",
+        "scope": [
+          "abha-login",
+          "aadhaar-verify"
+        ],
+        "message": "OTP sent to Aadhaar linked mobile ending with ******4321"
+      }
+    },
+    {
+      "name": "M1 OPD Send OTP - ABHA Number via Aadhaar OTP (VRFY_ABHA_101)",
+      "method": "POST",
+      "url": "http://127.0.0.1:8000/api/abdm/register-patient/send-otp",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "requestBody": {
+        "abhaNumber": "91-1234-5678-9012",
+        "authMethod": "aadhaar",
+        "patientId": 11
+      },
+      "expectedResponse": {
+        "success": true,
+        "transactionId": "txn-ab-aad-002",
+        "loginHint": "abha-number",
+        "otpSystem": "aadhaar",
+        "scope": [
+          "abha-login",
+          "aadhaar-verify"
+        ],
+        "ABHANumber": "91-1234-5678-9012"
+      }
+    },
+    {
+      "name": "M1 OPD Verify OTP",
+      "method": "POST",
+      "url": "http://127.0.0.1:8000/api/abdm/register-patient/verify-otp",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "requestBody": {
+        "transactionId": "txn-aad-001",
+        "otp": "123456",
+        "patientId": 11
+      },
+      "expectedResponse": {
+        "success": true,
+        "transactionId": "txn-aad-001",
+        "token": "<JWT_TOKEN>",
+        "ABHANumber": "91-1234-5678-9012",
+        "ABHAAddress": "user@sbx",
+        "name": "Aarav Sharma",
+        "gender": "M",
+        "dob": "1995-05-05"
+      }
+    },
+    {
+      "name": "M1 OPD 2-in-1 Verify User & Get Profile (VB.NET)",
+      "method": "POST",
+      "url": "http://127.0.0.1:8000/api/abdm/register-patient/get-abha-profile",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "requestBody": {
+        "patientId": 11,
+        "ABHANumber": "91-1234-5678-9012",
+        "txnId": "txn-aad-001"
+      },
+      "expectedResponse": {
+        "success": true,
+        "patientId": 11,
+        "ABHANumber": "91-1234-5678-9012",
+        "ABHAAddress": "user@sbx",
+        "firstName": "Aarav",
+        "middleName": "",
+        "lastName": "Sharma",
+        "gender": "M",
+        "dob": "1995-05-05"
+      }
+    },
+    {
+      "name": "M1 API 5 - Get Linked Patient ABHA Profile",
+      "method": "POST",
+      "url": "http://127.0.0.1:8000/api/abdm/patients/profile",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "requestBody": {
+        "patientId": "11"
+      },
+      "expectedResponse": {
+        "success": true,
+        "patientId": 11,
+        "abhaProfile": {
+          "ABHANumber": "91123456789012",
+          "ABHAAddress": "user@sbx",
+          "name": "Aarav Sharma",
+          "gender": "M",
+          "dob": "1995-05-05"
+        },
+        "message": "ABHA profile retrieved successfully"
+      }
+    },
+    {
+      "name": "M1 API 6 - Download ABHA Card",
+      "method": "POST",
+      "url": "http://127.0.0.1:8000/api/abdm/patients/card",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "requestBody": {
+        "patientId": "11",
+        "format": "PDF"
+      },
+      "expectedResponse": {
+        "success": true,
+        "patientId": 11,
+        "contentType": "image/png",
+        "fileBase64": "iVBORw0KGgoAAAANSUhEUg..."
+      }
+    },
+    {
+      "name": "M1 API 7 - Download ABHA QR Code",
+      "method": "POST",
+      "url": "http://127.0.0.1:8000/api/abdm/patients/qr",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "requestBody": {
+        "patientId": "11"
+      },
+      "expectedResponse": {
+        "success": true,
+        "patientId": 11,
+        "ABHAAddress": "user@sbx",
+        "qrCodeBase64": "iVBORw0KGgoAAAANSUhEUg..."
+      }
+    },
+    {
+      "name": "M1 Scan & Share - Generate Facility Counter QR",
+      "method": "POST",
+      "url": "http://127.0.0.1:8000/api/abdm/scan-share/generate-qr",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "requestBody": {
+        "counterId": "REG-01"
+      },
+      "expectedResponse": {
+        "success": true,
+        "counterId": "REG-01",
+        "qrCodeBase64": "iVBORw0KGgoAAAANSUhEUg..."
+      }
+    },
+    {
+      "name": "M1 Scan & Share - Receive Shared Profile & Send on-share",
+      "method": "POST",
+      "url": "http://127.0.0.1:8000/api/v3/hip/patient/share",
+      "headers": {
+        "Content-Type": "application/json",
+        "REQUEST-ID": "99112233-4455-6677-8899-aabbccddeeff"
+      },
+      "requestBody": {
+        "metaData": {
+          "context": "REG-01"
+        },
+        "profile": {
+          "patient": {
+            "abhaNumber": "91-7800-1111-2222",
+            "abhaAddress": "testscan@sbx",
+            "name": "Test Patient",
+            "gender": "M",
+            "dob": "1995-05-05",
+            "mobile": "9811112222"
+          }
+        }
+      },
+      "expectedResponse": {
+        "acknowledgement": {
+          "status": "SUCCESS",
+          "profile": {
+            "context": "REG-01",
+            "tokenNumber": "101",
+            "expiry": 3600,
+            "patientId": "SS-A1B2C3"
+          }
+        },
+        "success": true,
+        "tokenNumber": "101",
+        "patientId": "SS-A1B2C3",
+        "counterContext": "REG-01",
+        "onShareStatus": "HTTP_202",
+        "onShareError": null
+      }
+    }
+  ],
+  "milestone2": [
+    {
+      "name": "M2 Generate Link Token (X-LINK-TOKEN)",
+      "method": "POST",
+      "url": "http://127.0.0.1:8000/link-token",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "requestBody": {
+        "patientId": 11
+      },
+      "expectedResponse": {
+        "request_id": "11223344-5566-7788-99aa-bbccddeeff00",
+        "http_status": 202,
+        "status": "SUCCESS",
+        "saved_link_token": {
+          "abhaAddress": "user@sbx",
+          "linkToken": "<JWT_TOKEN>"
+        }
+      }
+    },
+    {
+      "name": "M2 API 8 - Register Care Context",
+      "method": "POST",
+      "url": "http://127.0.0.1:8000/api/abdm/hip/care-context/register",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "requestBody": {
+        "patientId": "11",
+        "careContexts": [
+          {
+            "referenceNumber": "OPD-2026-001",
+            "display": "OPD Consultation - Dr. Sharma",
+            "hiType": "OPConsultation",
+            "clinicalData": {
+              "doctor": "Dr. Sharma",
+              "diagnosis": "Viral Fever",
+              "medications": [
+                "Paracetamol 500mg"
+              ],
+              "notes": "Rest and hydration"
+            }
+          }
+        ]
+      },
+      "expectedResponse": {
+        "success": true,
+        "status": "PENDING",
+        "patientId": 11,
+        "transactionId": "TXN-CC-A1B2C3D4",
+        "linkedCareContexts": [
+          "OPD-2026-001"
+        ],
+        "abdm_request_id": "77889900-1122-3344-5566-778899aabbcc"
+      }
+    },
+    {
+      "name": "M2 API 9 - Check Care Context Linking Status",
+      "method": "POST",
+      "url": "http://127.0.0.1:8000/api/abdm/hip/care-context/status",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "requestBody": {
+        "patientId": "11"
+      },
+      "expectedResponse": {
+        "success": true,
+        "patientId": 11,
+        "status": "SUCCESS",
+        "careContexts": [
+          {
+            "referenceNumber": "OPD-2026-001",
+            "display": "OPD Consultation - Dr. Sharma",
+            "status": "SUCCESS"
+          }
+        ]
+      }
+    },
+    {
+      "name": "M2 API 10 - List Linked Care Contexts",
+      "method": "POST",
+      "url": "http://127.0.0.1:8000/api/abdm/patients/care-contexts",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "requestBody": {
+        "patientId": 11
+      },
+      "expectedResponse": {
+        "success": true,
+        "patientId": 11,
+        "careContexts": [
+          {
+            "referenceNumber": "OPD-2026-001",
+            "display": "OPD Consultation - Dr. Sharma",
+            "hiType": "OPConsultation",
+            "status": "SUCCESS"
+          }
+        ]
+      }
+    },
+    {
+      "name": "M2 User-Initiated Linking - Discover Care Contexts",
+      "method": "POST",
+      "url": "http://127.0.0.1:8000/api/v3/hip/patient/care-context/discover",
+      "headers": {
+        "Content-Type": "application/json",
+        "REQUEST-ID": "55667788-1122-3344-5566-778899aabbcc"
+      },
+      "requestBody": {
+        "transactionId": "txn-disc-001",
+        "patient": {
+          "id": "user@sbx",
+          "verifiedIdentifiers": [
+            {
+              "type": "MOBILE",
+              "value": "+91-9876543210"
+            }
+          ]
+        }
+      },
+      "expectedResponse": {
+        "status": "DISCOVERED",
+        "transactionId": "txn-disc-001"
+      }
+    },
+    {
+      "name": "M2 User-Initiated Linking - Init",
+      "method": "POST",
+      "url": "http://127.0.0.1:8000/api/v3/hip/link/care-context/init",
+      "headers": {
+        "Content-Type": "application/json",
+        "REQUEST-ID": "66778899-1122-3344-5566-778899aabbcc"
+      },
+      "requestBody": {
+        "transactionId": "txn-disc-001",
+        "patient": {
+          "id": "user@sbx",
+          "referenceNumber": "11",
+          "careContexts": [
+            {
+              "referenceNumber": "OPD-2026-001"
+            }
+          ]
+        }
+      },
+      "expectedResponse": {
+        "status": "OTP_SENT",
+        "linkRefNumber": "LREF-11223344"
+      }
+    },
+    {
+      "name": "M2 User-Initiated Linking - Confirm",
+      "method": "POST",
+      "url": "http://127.0.0.1:8000/api/v3/hip/link/care-context/confirm",
+      "headers": {
+        "Content-Type": "application/json",
+        "REQUEST-ID": "778899aa-1122-3344-5566-778899aabbcc"
+      },
+      "requestBody": {
+        "confirmation": {
+          "linkRefNumber": "LREF-11223344",
+          "token": "123456"
+        }
+      },
+      "expectedResponse": {
+        "status": "LINKED"
+      }
+    },
+    {
+      "name": "M2 HIP SMS Deep-Link Notify",
+      "method": "POST",
+      "url": "http://127.0.0.1:8000/api/abdm/hip/sms/notify",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "requestBody": {
+        "phoneNo": "+91-9876543210",
+        "hipId": "<HIP_ID>"
+      },
+      "expectedResponse": {
+        "success": true,
+        "http_status": 202
+      }
+    }
+  ],
+  "milestone3AndDataTransfer": [
+    {
+      "name": "M3 HIU API 11 - Initiate Consent Request",
+      "method": "POST",
+      "url": "http://127.0.0.1:8000/api/abdm/hiu/consent/init",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "requestBody": {
+        "patientId": 11,
+        "patientAbhaAddress": "user@sbx",
+        "hiTypes": [
+          "OPConsultation",
+          "DiagnosticReport",
+          "Prescription"
+        ]
+      },
+      "expectedResponse": {
+        "success": true,
+        "status": "REQUESTED",
+        "patientId": 11,
+        "patientAbhaAddress": "user@sbx",
+        "consentRequestId": "44d1e9a0-98bc-45ab-91f2-112233445566"
+      }
+    },
+    {
+      "name": "M3 HIU API 12 - Check Consent Status",
+      "method": "POST",
+      "url": "http://127.0.0.1:8000/api/abdm/hiu/consent/status",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "requestBody": {
+        "consentRequestId": "44d1e9a0-98bc-45ab-91f2-112233445566"
+      },
+      "expectedResponse": {
+        "success": true,
+        "consentRequestId": "44d1e9a0-98bc-45ab-91f2-112233445566",
+        "status": "GRANTED",
+        "consentArtefactIds": [
+          "artefact-9988-7766"
+        ]
+      }
+    },
+    {
+      "name": "M3 HIU API 13 - Fetch Consent Artefact",
+      "method": "POST",
+      "url": "http://127.0.0.1:8000/api/abdm/hiu/consent/artefact",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "requestBody": {
+        "patientId": 11
+      },
+      "expectedResponse": {
+        "success": true,
+        "consentArtefactId": "artefact-9988-7766",
+        "patientId": 11,
+        "status": "GRANTED"
+      }
+    },
+    {
+      "name": "M3 HIU API 14 - Request Health Information (Fidelius Keygen)",
+      "method": "POST",
+      "url": "http://127.0.0.1:8000/api/abdm/hiu/health-information/request",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "requestBody": {
+        "patientId": 11,
+        "consentArtefactId": "artefact-9988-7766"
+      },
+      "expectedResponse": {
+        "success": true,
+        "transactionId": "22b33c44-55d6-47e8-9f0a-bcdef1234567",
+        "status": "REQUESTED",
+        "dataPushUrl": "https://<PUBLIC_TUNNEL_HOST>/api/abdm/hiu/data/push",
+        "keyMaterial": {
+          "cryptoAlg": "ECDH",
+          "curve": "Curve25519"
+        }
+      }
+    },
+    {
+      "name": "M3 HIP Flow 1 - Consent HIP on-notify",
+      "method": "POST",
+      "url": "http://127.0.0.1:8000/api/abdm/hip/consent/on-notify",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "requestBody": {
+        "consentId": "artefact-9988-7766",
+        "patientId": 11
+      },
+      "expectedResponse": {
+        "success": true,
+        "consentId": "artefact-9988-7766"
+      }
+    },
+    {
+      "name": "M3 HIP Flow 2 - Health Information on-request",
+      "method": "POST",
+      "url": "http://127.0.0.1:8000/api/abdm/hip/health-information/on-request",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "requestBody": {
+        "transactionId": "22b33c44-55d6-47e8-9f0a-bcdef1234567",
+        "consentId": "artefact-9988-7766",
+        "patientId": 11
+      },
+      "expectedResponse": {
+        "success": true,
+        "transactionId": "22b33c44-55d6-47e8-9f0a-bcdef1234567"
+      }
+    },
+    {
+      "name": "M3 HIP Flow 3 - Encrypt & Push FHIR Bundle to dataPushUrl",
+      "method": "POST",
+      "url": "http://127.0.0.1:8000/api/abdm/hip/data/push-send",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "requestBody": {
+        "patientId": 11,
+        "transactionId": "22b33c44-55d6-47e8-9f0a-bcdef1234567"
+      },
+      "expectedResponse": {
+        "success": true,
+        "patientId": 11,
+        "transactionId": "22b33c44-55d6-47e8-9f0a-bcdef1234567",
+        "status": "COMPLETED",
+        "deliveryStatus": "DELIVERED_IN_PROCESS",
+        "recordsPushed": 1
+      }
+    },
+    {
+      "name": "M3 HIP Flow 4 - Notify ABDM Gateway Data Transfer Done",
+      "method": "POST",
+      "url": "http://127.0.0.1:8000/api/abdm/hip/health-information/notify",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "requestBody": {
+        "patientId": 11,
+        "transactionId": "22b33c44-55d6-47e8-9f0a-bcdef1234567",
+        "consentId": "artefact-9988-7766"
+      },
+      "expectedResponse": {
+        "success": true,
+        "status": "TRANSFERRED",
+        "transactionId": "22b33c44-55d6-47e8-9f0a-bcdef1234567",
+        "consentId": "artefact-9988-7766",
+        "gatewayStatus": "HTTP_202",
+        "message": "HIP data flow notification sent successfully to ABDM Gateway"
+      }
+    },
+    {
+      "name": "M3 HIU Data Push Receiver (Inbound from Remote HIP)",
+      "method": "POST",
+      "url": "http://127.0.0.1:8000/api/abdm/hiu/data/push",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "requestBody": {
+        "transactionId": "22b33c44-55d6-47e8-9f0a-bcdef1234567",
+        "pageNumber": 0,
+        "pageCount": 1,
+        "entries": [
+          {
+            "content": "BASE64_ENCRYPTED_OR_PLAIN_FHIR",
+            "media": "application/fhir+json",
+            "careContextReference": "OPD-2026-001"
+          }
+        ],
+        "keyMaterial": {
+          "cryptoAlg": "ECDH",
+          "curve": "Curve25519",
+          "dhPublicKey": {
+            "expiry": "2026-12-11T12:00:00Z",
+            "parameters": "Curve25519/32byte random key",
+            "keyValue": "BASE64_HIP_PUBLIC_KEY"
+          },
+          "nonce": "BASE64_HIP_NONCE"
+        }
+      },
+      "expectedResponse": {
+        "status": "OK",
+        "transactionId": "22b33c44-55d6-47e8-9f0a-bcdef1234567",
+        "patientId": "11",
+        "transferStatus": "COMPLETED",
+        "recordsReceived": 1
+      }
+    },
+    {
+      "name": "M3 HIU API 15 - Check Health Transfer Status",
+      "method": "POST",
+      "url": "http://127.0.0.1:8000/api/abdm/hiu/health-information/status",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "requestBody": {
+        "transactionId": "22b33c44-55d6-47e8-9f0a-bcdef1234567"
+      },
+      "expectedResponse": {
+        "success": true,
+        "transactionId": "22b33c44-55d6-47e8-9f0a-bcdef1234567",
+        "patientId": 11,
+        "status": "COMPLETED",
+        "recordCount": 1,
+        "message": "Health information transfer status retrieved successfully"
+      }
+    },
+    {
+      "name": "M3 HIU API 16 - List Decrypted Health Records",
+      "method": "POST",
+      "url": "http://127.0.0.1:8000/api/abdm/hiu/patients/records",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "requestBody": {
+        "patientId": 11,
+        "transactionId": "22b33c44-55d6-47e8-9f0a-bcdef1234567"
+      },
+      "expectedResponse": {
+        "success": true,
+        "patientId": 11,
+        "transferStatus": "COMPLETED",
+        "recordCount": 1,
+        "records": [
+          {
+            "recordId": "REC-OPD-2026-001",
+            "hiType": "OPConsultation",
+            "careContextReference": "OPD-2026-001"
+          }
+        ]
+      }
+    }
+  ],
+  "inboxAndMonitoring": [
+    {
+      "name": "Get Live ABDM Inbox JSON",
+      "method": "GET",
+      "url": "http://127.0.0.1:8000/api/abdm/notifications/inbox",
+      "headers": {},
+      "requestBody": null,
+      "expectedResponse": {
+        "summary": {
+          "totalPending": 0,
+          "totalFailed": 0,
+          "totalPendingWarnings": 0,
+          "totalErrors": 0,
+          "totalCompleted": 5,
+          "totalReceivedCallbacks": 2,
+          "timestamp": "2026-12-10T07:50:00+00:00"
+        },
+        "pendingRequests": [],
+        "failedRequests": [],
+        "completedRequests": [],
+        "incomingWebhookFeed": []
+      }
+    },
+    {
+      "name": "Clear Live ABDM Inbox",
+      "method": "POST",
+      "url": "http://127.0.0.1:8000/api/abdm/inbox/clear",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "requestBody": {},
+      "expectedResponse": {
+        "success": true,
+        "cleared": true,
+        "minLogId": 120,
+        "minCareContextId": 45
+      }
+    }
+  ]
+}

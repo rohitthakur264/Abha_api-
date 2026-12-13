@@ -72,7 +72,7 @@ Initiates ABHA login verification for an existing patient. Python encrypts the m
 - **Body:**
 ```json
 {
-  "mobile": "8779441274",
+  "mobile": "9999999999",
   "patientId": "946"
 }
 ```
@@ -93,7 +93,7 @@ Verifies the OTP entered by the patient. **`transactionId` is optional**; Python
 - **Body:**
 ```json
 {
-  "mobile": "8779441274",
+  "mobile": "9999999999",
   "otp": "123456",
   "regNo": "946"
 }
